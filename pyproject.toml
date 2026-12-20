@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "screen-translator"
+dynamic = ["version"]
+description = "Real-time on-screen translation that erases the original text and redraws the translation in place"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.6",
+    "rapidocr>=3.0",
+    "onnxruntime>=1.17",
+    "opencv-python-headless>=4.9",
+    "numpy>=1.26",
+    "mss>=9.0",
+    "requests>=2.31",
+    "pynput>=1.7; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyflakes"]
+
+[project.gui-scripts]
+screen-translator = "screen_translator.app:main"
+
+[tool.setuptools]
+packages = ["screen_translator"]
+
+[tool.setuptools.dynamic]
+version = { attr = "screen_translator.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

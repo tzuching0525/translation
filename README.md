@@ -1,0 +1,104 @@
+# 螢幕翻譯（Screen Translator）
+
+即時翻譯螢幕上的文字，並且**直接替換在原本的位置**：先把原文擦掉、還原成原本的背景，再用接近原本樣式（顏色、大小、粗細、描邊、陰影、直排）的字把譯文畫上去，看起來就像程式本來就是那個語言。
+
+適用於遊戲、漫畫／圖片，以及一般 App 介面、網頁、文件。
+
+左：原始畫面　右：翻譯後（測試畫面在 `samples/`）
+
+![遊戲](docs/demo_game_en.png)
+
+![App 介面](docs/demo_ui_light.png)
+
+![漫畫直排](docs/demo_manga_ja.png)
+
+## 功能
+
+- **持續自動翻譯**：開啟程式後就會持續偵測畫面變化並翻譯（可在設定中關閉「開啟後立即翻譯」）。
+- **快捷鍵開關**：預設 `Ctrl+Alt+T`，可在設定中修改。
+- **語言設定**：原文可選自動偵測（英文／日文）、英文、日文、中文；譯文可選繁體中文、簡體中文、英文、日文。
+- **翻譯範圍**：可以翻譯整個螢幕，或只選一塊區域（例如遊戲視窗），範圍越小越快。
+- **多螢幕**：可選擇要翻譯哪一個螢幕。
+- **自然呈現**：偵測文字顏色、字級、粗體、描邊、陰影、對齊方式、直排（漫畫），並用該語言的系統 UI 字型排版（含避頭尾規則）。
+- **快取**：翻譯過的句子存在本機，同樣的字不會重複送出翻譯。
+
+## 安裝（Windows）
+
+需要 Python 3.10 以上（開發時使用 3.14）。
+
+```bat
+setup.bat
+```
+
+會在 `%LOCALAPPDATA%\screen-translator\venv` 建立虛擬環境並安裝套件（刻意放在 OneDrive 之外，避免同步大量檔案）。
+
+## 使用
+
+```bat
+run.bat
+```
+
+或 `python -m screen_translator`（會顯示主控台記錄）。
+
+啟動後右下角系統匣會出現藍色「譯」圖示（暫停時為灰色）：
+
+- `Ctrl+Alt+T`：開始／停止翻譯
+- 系統匣選單：選擇翻譯範圍、改回整個螢幕、設定、開啟資料夾、結束
+- 雙擊圖示：開啟設定
+
+設定、翻譯快取與記錄檔在 `%APPDATA%\ScreenTranslator\`。
+
+## 翻譯引擎與費用
+
+使用 Google 翻譯的**免費網頁端點**（`translate.googleapis.com`，`client=gtx`）：
+
+- 不需要帳號、API 金鑰或信用卡，**不會產生任何費用**（官方的 Cloud Translation API 才需要付費，本程式沒有使用）。
+- 這是非官方端點：Google 可能暫時限制請求（HTTP 429）。發生時程式會暫停送出一段時間後自動重試，期間原文維持顯示。
+- **隱私**：畫面上辨識到、需要翻譯的文字會傳送給 Google。請勿在翻譯範圍內顯示敏感資料。
+
+## 運作方式
+
+1. **擷取**：用 `mss` 擷取螢幕。疊加視窗設定為「不被擷取」（`WDA_EXCLUDEFROMCAPTURE`），所以擷取到的永遠是原始畫面，不需要閃爍隱藏。
+2. **變化偵測**：比對縮小的灰階畫面，只處理有變化、且已經停止變動的區域；畫面變了的譯文會立即撤下，不會殘留過時的翻譯。
+3. **OCR**：RapidOCR（PaddleOCR PP-OCRv6 多語模型，onnxruntime CPU），可讀英文、日文（含直排）、中文。
+4. **版面分析**：把行合併成段落，判斷對齊、文字顏色、字級、粗細、描邊與陰影（`layout.py`、`restore.py`）。
+5. **翻譯**：批次送出、結果快取（`translate.py`）。
+6. **還原背景**：依背景類型使用純色填補、平滑漸層擬合或影像修補（inpainting）擦掉原文。
+7. **繪製**：用 Qt 依原本的樣式畫上譯文，放在點擊穿透、永遠在最上層的透明視窗中。
+
+## 限制
+
+- **獨佔全螢幕**的遊戲無法顯示疊加視窗，請把遊戲改成「無邊框視窗」或「視窗化」。
+- 需要 Windows 10 2004 以上（疊加視窗排除擷取的功能）。
+- 背景持續動態（影片、動畫背景）上的文字：譯文區塊會在背景改變時撤下並重新翻譯。
+- 很短的介面用字（如 “Apply”）缺少上下文，機器翻譯可能不夠精準。
+- OCR 模型不支援韓文。
+- **macOS**：程式碼有對應的處理（擷取排除、`pynput` 快捷鍵），但尚未實際測試；需要在系統設定中允許「螢幕錄製」與「輔助使用」權限。
+
+## 開發
+
+```bat
+%LOCALAPPDATA%\screen-translator\venv\Scripts\python -m pip install pytest
+%LOCALAPPDATA%\screen-translator\venv\Scripts\python -m pytest
+```
+
+- `tools/translate_image.py samples/*.png --out out/ [--debug]`：對圖片跑完整流程，輸出翻譯後的畫面與偵測結果（`--engine echo` 可離線測試）。
+- `tools/make_samples.py`：重新產生 `samples/` 裡的測試畫面。
+- 設定環境變數 `SCREEN_TRANSLATOR_DEBUG=1` 可在記錄檔看到每次處理的耗時。
+
+### 程式結構
+
+| 檔案 | 內容 |
+| --- | --- |
+| `screen_translator/app.py` | 系統匣、快捷鍵、設定與各元件的串接 |
+| `screen_translator/worker.py` | 背景執行緒：擷取、變化偵測、處理與更新疊加內容 |
+| `screen_translator/pipeline.py` | 單次處理：OCR → 版面 → 翻譯 → 擦除 → 繪製 |
+| `screen_translator/ocr.py` | RapidOCR 包裝 |
+| `screen_translator/layout.py` | 行 → 段落、字級、對齊 |
+| `screen_translator/restore.py` | 文字樣式分析與背景還原 |
+| `screen_translator/render.py` | 譯文排版與繪製（橫排／直排、描邊、陰影） |
+| `screen_translator/translate.py` | Google 免費端點、快取 |
+| `screen_translator/overlay.py` | 點擊穿透的疊加視窗 |
+| `screen_translator/capture.py` | 螢幕列舉、擷取與座標換算 |
+| `screen_translator/osutil.py` | Windows／macOS 系統相關功能（擷取排除、全域快捷鍵） |
+| `screen_translator/ui.py` | 設定視窗、範圍選取 |
