@@ -1,6 +1,10 @@
 """Group OCR lines into translation blocks and derive each block's text style."""
 from __future__ import annotations
 
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 from .datatypes import LineStyle, OcrLine, TextBlock, TextStyle
@@ -8,7 +12,7 @@ from .restore import analyze_line
 from .textutil import guess_lang, is_cjk_text, join_lines, script_counts
 
 _ASCENDERS = set("bdfhklt0123456789!?/\\|()[]{}'\"#$%&@") | set("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-_DESCENDERS = set("gjpqyQ()[]{},;|@$")
+_DESCENDERS = set("gjpqy()[]{},;|@$")  # not Q: its tail barely drops below the baseline
 
 
 def line_em(line: OcrLine, st: LineStyle) -> float:
@@ -45,15 +49,62 @@ class _Item:
         return self.st.ink
 
 
+_POOL = ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 4) // 3)), thread_name_prefix="layout")
+
+
 def build_blocks(img_bgr: np.ndarray, lines: list[OcrLine]) -> list[TextBlock]:
-    items = []
-    for ln in lines:
-        st = analyze_line(img_bgr, ln)
-        if st is not None:
-            items.append(_Item(ln, st))
+    # Lines are analysed independently; OpenCV releases the GIL, so threads help.
+    styles = _POOL.map(lambda ln: analyze_line(img_bgr, ln), lines) if len(lines) > 3 else \
+        [analyze_line(img_bgr, ln) for ln in lines]
+    items = [_Item(ln, st) for ln, st in zip(lines, styles) if st is not None]
     groups = _group_horizontal([it for it in items if not it.line.vertical])
     groups += _group_vertical([it for it in items if it.line.vertical])
-    return [_finalize(img_bgr, g) for g in groups]
+    blocks = [_finalize(img_bgr, g) for g in groups]
+    _harmonize_sizes(blocks)
+    return blocks
+
+
+def _harmonize_sizes(blocks: list[TextBlock]) -> None:
+    """Give sibling labels one font size.
+
+    Menu entries, list items or tab labels share a style, but each size estimate
+    depends on which letters a label happens to contain (descenders, capitals). Blocks
+    with the same colour and weight, close in size, lined up in a column or a row,
+    get the median size of their group.
+    """
+    hs = [b for b in blocks if not b.vertical and b.style is not None]
+    parent = list(range(len(hs)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(hs):
+        for j in range(i + 1, len(hs)):
+            b = hs[j]
+            sa, sb = a.style, b.style
+            if (sa.bold != sb.bold or (sa.outline is None) != (sb.outline is None)
+                    or (sa.shadow is None) != (sb.shadow is None)
+                    or min(sa.font_px, sb.font_px) / max(sa.font_px, sb.font_px) < 0.85
+                    or _color_dist(sa.fg, sb.fg) > 24):
+                continue
+            em = (sa.font_px + sb.font_px) / 2
+            ai, bi = a.ink, b.ink
+            column = abs(ai[0] - bi[0]) <= max(3.0, 0.15 * em) and abs(ai[1] - bi[1]) < 6 * em
+            row = abs((ai[1] + ai[3]) / 2 - (bi[1] + bi[3]) / 2) <= 0.3 * em and \
+                min(abs(ai[0] - bi[2]), abs(bi[0] - ai[2])) < 6 * em
+            if column or row:
+                parent[find(i)] = find(j)
+    groups: dict[int, list[TextBlock]] = {}
+    for i, b in enumerate(hs):
+        groups.setdefault(find(i), []).append(b)
+    for g in groups.values():
+        if len(g) > 1:
+            em = float(np.median([b.style.font_px for b in g]))
+            for b in g:
+                b.style.font_px = em
 
 
 def _color_dist(a, b) -> float:
@@ -112,6 +163,10 @@ def _can_follow(blk: list[_Item], a: _Item, b: _Item) -> bool:
     la, lb = guess_lang(a.line.text), guess_lang(b.line.text)
     if la != lb and "none" not in (la, lb) and {la, lb} != {"ja", "zh"}:
         return False  # e.g. "HP 120/150" above a Japanese quest line
+    if _LIST_MARKER.match(b.line.text):
+        return False  # a new list item
+    if not (is_cjk_text(a.line.text) or is_cjk_text(b.line.text)) and _separate_items(a.line.text, b.line.text):
+        return False
     wa = a.ink[2] - a.ink[0]
     wb = b.ink[2] - b.ink[0]
     container = max(max(x.ink[2] - x.ink[0] for x in blk), wb)
@@ -124,6 +179,26 @@ def _can_follow(blk: list[_Item], a: _Item, b: _Item) -> bool:
         return False
     first_w = wb * len(words[0]) / max(1, len(b.line.text))
     return wa + 0.3 * a.em + first_w >= 0.97 * container
+
+
+_LIST_MARKER = re.compile(r"^\s*(?:[•・●○■□◆◇▪▫▶►✓✔※]\s*\S|[*\-–—]\s+\S|\(?\d{1,2}[.)．）]\s|\(?[a-zA-Z][.)]\s|[①-⑳])")
+# Words a wrapped sentence can end a line with; the next line then continues the sentence.
+_CONT_WORDS = {"a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "but", "with", "by", "at",
+               "from", "as", "your", "our", "their", "its", "my", "is", "are", "was", "be", "that",
+               "this", "which", "into", "than", "not", "no", "if", "when", "while", "so", "you", "we"}
+_CONT_END = set(".,;:!?…-–—\"'”’)]}&+/")
+
+
+def _separate_items(a: str, b: str) -> bool:
+    """Short Latin lines stacked as separate items (menu entries, links, titles),
+    told apart from a wrapped sentence: the upper line neither ends with punctuation
+    nor with a word that needs continuing, and the lower one starts a new capitalised
+    phrase."""
+    a, b = a.rstrip(), b.lstrip()
+    words = a.split()
+    if not words or not b or len(words) > 5:
+        return False
+    return a[-1] not in _CONT_END and b[0].isupper() and words[-1].lower() not in _CONT_WORDS
 
 
 def _group_vertical(items: list[_Item]) -> list[list[_Item]]:
@@ -178,9 +253,7 @@ def _finalize(img_bgr: np.ndarray, items: list[_Item]) -> TextBlock:
         shadow_off = tuple(float(v) for v in np.median(np.array([s.shadow_offset for s in shadowed], float), axis=0))
     em = float(np.median([it.em for it in items]))
     stroke = float(np.median([s.stroke_px for s in styles]))
-    # Measured stroke/em: regular UI and body fonts 0.04-0.072, semibold/bold 0.083-0.12.
-    # Strokes are measured in whole pixels, so small text needs a real 2 px stroke.
-    bold = stroke / em > 0.08 and stroke >= 1.8
+    bold = is_bold(stroke, em, sum(s.stroke_soft for s in styles) * 2 >= len(styles))
 
     if vertical:
         centers = [(s.ink[0] + s.ink[2]) / 2 for s in styles]
@@ -195,6 +268,15 @@ def _finalize(img_bgr: np.ndarray, items: list[_Item]) -> TextBlock:
                       shadow_offset=shadow_off, font_px=em, bold=bold, align=align, pitch=pitch)
     return TextBlock(lines=lines, styles=styles, vertical=vertical, text=text,
                      lang=guess_lang(text), style=style)
+
+
+def is_bold(stroke: float, em: float, soft: bool) -> bool:
+    if soft:
+        # Hinting snaps regular stems to ~1.0-1.25 px at UI sizes and ~0.075 em above them;
+        # semibold measures 1.14-1.3x that, bold 1.6x.
+        return stroke / max(1.25, 0.075 * em) >= 1.12
+    # Whole-pixel estimate (outlined or shadowed text): regular 0.04-0.072 em, bold 0.083-0.12.
+    return stroke / em > 0.08 and stroke >= 1.8
 
 
 def _weighted_median(vals: np.ndarray, w: np.ndarray) -> np.ndarray:

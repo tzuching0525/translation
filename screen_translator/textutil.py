@@ -76,6 +76,8 @@ def should_translate(text: str, lang: str, source: str, target: str, han_as_japa
     """
     if lang == "none":
         return False
+    if lang == "en" and looks_like_code(text):
+        return False  # commands, code, paths: translating them would break them
     if lang == "zh" and han_as_japanese:
         lang = "ja"
     if lang == lang_family(target):
@@ -115,3 +117,29 @@ def normalize_ocr_text(text: str) -> str:
 def _needs_nfkc(text: str) -> bool:
     # Full-width Latin letters/digits from OCR ("ＨＰ") read better normalized; keep CJK punctuation.
     return any(0xFF10 <= ord(ch) <= 0xFF5A for ch in text)
+
+
+# (pattern, weight, max matches counted). A line scoring 2 or more is treated as code.
+_CODE_SIGNS = [
+    (re.compile(r"(?:^|\s)--?[A-Za-z][\w-]*"), 1.0, 2),                 # command-line flags
+    (re.compile(r"\b[A-Za-z_][\w.]*\([^()]*\)"), 1.5, 1),               # call(...)
+    (re.compile(r"[;{}]\s*$"), 1.5, 1),                                  # statement / block end
+    (re.compile(r"=>|->|::|==|!=|&&|\|\||\+=|:="), 1.0, 2),               # operators
+    (re.compile(r"^\s*(?:\$|>>>|PS [A-Z]:\\|#!)\s?"), 2.0, 1),           # prompts, shebang
+    (re.compile(r"^\s*(?:sudo\s+)?(?:pip3?|python3?|py|npm|npx|yarn|pnpm|node|git|cd|ls|dir|mkdir|rm|cp|mv|"
+                r"curl|wget|docker|kubectl|apt(?:-get)?|brew|cargo|go|make|cmake|gcc|javac|java|dotnet|"
+                r"winget|choco|conda|ssh|scp|chmod|chown|echo|cat|grep|tar|unzip)\s+\S"), 1.5, 1),  # shell commands
+    (re.compile(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b"), 1.0, 2),               # snake_case
+    (re.compile(r"\b[a-z]{2,}[A-Z][a-z]+[A-Za-z]*\b"), 0.5, 2),           # camelCase
+    (re.compile(r"\b[\w-]+\.(?:py|js|ts|tsx|json|exe|sh|bat|cpp|hpp|c|h|rs|go|java|yml|yaml|toml|ini|cfg)\b"),
+     0.5, 2),                                                              # file names
+    (re.compile(r"https?://\S+|(?:^|\s)[.~]?/[\w.-]+/[\w./-]+"), 0.5, 2),  # URLs, paths
+]
+
+
+def looks_like_code(text: str) -> bool:
+    score = 0.0
+    for pattern, weight, cap in _CODE_SIGNS:
+        n = len(pattern.findall(text))
+        score += weight * min(n, cap)
+    return score >= 2.0

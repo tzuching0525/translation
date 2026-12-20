@@ -265,6 +265,123 @@ def manga_page() -> QImage:
     return img
 
 
+ARTICLE = [
+    ("h2", "Why tracking matters"),
+    ("p", "Most small teams start by keeping tasks in a shared document. That works until the list grows "
+          "past a few dozen items, at which point nobody can tell what is blocked, what is finished and who "
+          "is responsible for the next step. A lightweight tracker solves this without adding a heavy process."),
+    ("p", "In this guide you will create your first board, invite your teammates and set up automatic "
+          "reminders. The whole setup takes about ten minutes and you can undo every step later."),
+    ("h2", "Before you begin"),
+    ("li", "An account with permission to create projects"),
+    ("li", "The email addresses of the people you want to invite"),
+    ("li", "A rough list of the work your team is doing this month"),
+    ("h2", "Create your first board"),
+    ("p", "Open the dashboard and select New board in the top right corner. Give the board a short name that "
+          "everyone will recognise, such as the name of your team or the product you are building."),
+    ("code", "tracker init --board \"Website redesign\" --template kanban"),
+    ("p", "The template adds three columns: To do, In progress and Done. You can rename them or add more "
+          "columns at any time from the board settings."),
+]
+
+
+def web_article() -> QImage:
+    """A dense 1080p documentation page: nav bar, sidebars, headings, paragraphs, list, code."""
+    W, H = 1920, 1080
+    img, p = new_image(W, H, "#ffffff")
+    p.fillRect(QRectF(0, 0, W, 56), QColor("#1f2937"))
+    p.setPen(QColor("#ffffff"))
+    p.setFont(font(UI_FONT, 20, QFont.Weight.Bold))
+    p.drawText(QPointF(32, 36), "Lighthouse")
+    p.setFont(font(UI_FONT, 15))
+    p.setPen(QColor("#d1d5db"))
+    x = 220
+    for item in ["Product", "Pricing", "Documentation", "Community", "Blog"]:
+        p.drawText(QPointF(x, 34), item)
+        x += p.fontMetrics().horizontalAdvance(item) + 36
+    p.setPen(QColor("#ffffff"))
+    p.drawText(QPointF(W - 200, 34), "Sign in")
+    p.fillRect(QRectF(W - 120, 12, 96, 32), QColor("#2563eb"))
+    p.drawText(QRectF(W - 120, 12, 96, 32), Qt.AlignmentFlag.AlignCenter, "Get started")
+
+    # left table of contents
+    p.fillRect(QRectF(0, 56, 300, H - 56), QColor("#f9fafb"))
+    p.setPen(QColor("#6b7280"))
+    p.setFont(font(UI_FONT, 13, QFont.Weight.DemiBold))
+    p.drawText(QPointF(32, 100), "GETTING STARTED")
+    p.setFont(font(UI_FONT, 15))
+    y = 136
+    for i, item in enumerate(["Introduction", "Quick start", "Create a board", "Invite your team",
+                              "Reminders", "Keyboard shortcuts", "Import from a spreadsheet",
+                              "Frequently asked questions"]):
+        if i == 2:
+            p.fillRect(QRectF(16, y - 22, 268, 32), QColor("#e0e7ff"))
+            p.setPen(QColor("#3730a3"))
+        else:
+            p.setPen(QColor("#374151"))
+        p.drawText(QPointF(32, y), item)
+        y += 40
+
+    # main column
+    x0, width = 380, 980
+    p.setPen(QColor("#111827"))
+    p.setFont(font(UI_FONT, 36, QFont.Weight.Bold))
+    p.drawText(QPointF(x0, 124), "Getting started with Lighthouse")
+    p.setPen(QColor("#6b7280"))
+    p.setFont(font(UI_FONT, 14))
+    p.drawText(QPointF(x0, 156), "Updated 3 days ago · 6 min read")
+    y = 200
+    for kind, text in ARTICLE:
+        if kind == "h2":
+            y += 14
+            p.setPen(QColor("#111827"))
+            p.setFont(font(UI_FONT, 24, QFont.Weight.DemiBold))
+            p.drawText(QPointF(x0, y + 20), text)
+            y += 44
+        elif kind == "p":
+            p.setPen(QColor("#374151"))
+            p.setFont(font(UI_FONT, 16))
+            y = paragraph(p, x0, y + 16, width, text, 26) + 10
+        elif kind == "li":
+            p.setPen(QColor("#374151"))
+            p.setFont(font(UI_FONT, 16))
+            p.setBrush(QColor("#374151"))
+            p.drawEllipse(QPointF(x0 + 8, y + 10), 3, 3)
+            p.drawText(QPointF(x0 + 24, y + 16), text)
+            y += 28
+        elif kind == "code":
+            p.fillRect(QRectF(x0, y + 4, width, 44), QColor("#f3f4f6"))
+            p.setPen(QColor("#be185d"))
+            p.setFont(font("Consolas", 15))
+            p.drawText(QPointF(x0 + 16, y + 32), text)
+            y += 60
+
+    # right sidebar
+    rx = 1420
+    p.setPen(QColor("#111827"))
+    p.setFont(font(UI_FONT, 16, QFont.Weight.DemiBold))
+    p.drawText(QPointF(rx, 110), "On this page")
+    p.setFont(font(UI_FONT, 14))
+    y = 142
+    for item in ["Why tracking matters", "Before you begin", "Create your first board", "Next steps"]:
+        p.setPen(QColor("#2563eb"))
+        p.drawText(QPointF(rx, y), item)
+        y += 30
+    card = QRectF(rx, 300, 440, 150)
+    p.setPen(QPen(QColor("#e5e7eb"), 1))
+    p.setBrush(QColor("#eff6ff"))
+    p.drawRoundedRect(card, 10, 10)
+    p.setPen(QColor("#1e3a8a"))
+    p.setFont(font(UI_FONT, 16, QFont.Weight.DemiBold))
+    p.drawText(QPointF(rx + 20, 334), "Need help?")
+    p.setPen(QColor("#1e40af"))
+    p.setFont(font(UI_FONT, 14))
+    paragraph(p, rx + 20, 362, 400, "Our support team answers most questions within one business day. "
+                                    "You can also ask the community forum.", 22)
+    p.end()
+    return img
+
+
 def main() -> None:
     out = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "samples")
     out.mkdir(parents=True, exist_ok=True)
@@ -275,6 +392,7 @@ def main() -> None:
         "game_en.png": game_dialog("en"),
         "game_ja.png": game_dialog("ja"),
         "manga_ja.png": manga_page(),
+        "web_en.png": web_article(),
     }
     for name, img in samples.items():
         path = out / name

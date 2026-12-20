@@ -60,7 +60,7 @@ run.bat
 
 1. **擷取**：用 `mss` 擷取螢幕。疊加視窗設定為「不被擷取」（`WDA_EXCLUDEFROMCAPTURE`），所以擷取到的永遠是原始畫面，不需要閃爍隱藏。
 2. **變化偵測**：比對縮小的灰階畫面，只處理有變化、且已經停止變動的區域；畫面變了的譯文會立即撤下，不會殘留過時的翻譯。
-3. **OCR**：RapidOCR（PaddleOCR PP-OCRv6 多語模型，onnxruntime CPU），可讀英文、日文（含直排）、中文。
+3. **OCR**：RapidOCR（PaddleOCR PP-OCRv6 多語模型，onnxruntime CPU），可讀英文、日文（含直排）、中文。每一行的辨識結果依像素快取，捲動或切換後只需辨識新出現的行。
 4. **版面分析**：把行合併成段落，判斷對齊、文字顏色、字級、粗細、描邊與陰影（`layout.py`、`restore.py`）。
 5. **翻譯**：批次送出、結果快取（`translate.py`）。
 6. **還原背景**：依背景類型使用純色填補、平滑漸層擬合或影像修補（inpainting）擦掉原文。
@@ -84,6 +84,8 @@ run.bat
 
 - `tools/translate_image.py samples/*.png --out out/ [--debug]`：對圖片跑完整流程，輸出翻譯後的畫面與偵測結果（`--engine echo` 可離線測試）。
 - `tools/make_samples.py`：重新產生 `samples/` 裡的測試畫面。
+- `tools/bench.py [圖片]`：測量各階段耗時（首次、重複、模擬捲動後），離線執行。
+- 開發時大量重複測試請用 `--engine echo`：反覆送出整頁文字給 Google 很容易被暫時限制（HTTP 429）。
 - 設定環境變數 `SCREEN_TRANSLATOR_DEBUG=1` 可在記錄檔看到每次處理的耗時。
 
 ### 程式結構

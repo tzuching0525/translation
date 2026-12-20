@@ -90,3 +90,42 @@ def test_full_pipeline_offline(ocr, qapp):
         x0, y0, x1, y1 = p.rect
         covered[y0:y1, x0:x1] = True
     assert np.array_equal(res.composite[~covered], img[~covered])
+
+
+def test_dense_page_structure(ocr):
+    """Documentation page: weights, list items, links, code, consistent menu sizes."""
+    from screen_translator.textutil import should_translate
+
+    img = load_sample("web_en.png")
+    blocks = build_blocks(img, ocr.recognize(img))
+    for heading in ("Why tracking matters", "Before you begin", "Create your first board"):
+        b = next(b for b in blocks if b.text == heading and b.style.font_px > 20)
+        assert b.style.bold, heading                       # semibold H2s, all of them
+    assert _block(blocks, "GETTING STARTED").style.bold
+    assert not _block(blocks, "Most small teams").style.bold
+    assert not _block(blocks, "Product").style.bold
+    # stacked links and bullet items stay separate blocks
+    links = [b for b in blocks if b.text in ("Why tracking matters", "Before you begin") and b.style.font_px < 20]
+    assert len(links) == 2
+    bullets = [b for b in blocks if b.text.startswith("•")]
+    assert len(bullets) == 3
+    # commands are left alone
+    code = _block(blocks, "tracker init")
+    assert not should_translate(code.text, code.lang, "auto", "zh-TW", False)
+    # the left menu is one size, whatever letters each entry contains
+    menu = [_block(blocks, t) for t in ("Introduction", "Quick start", "Invite your team", "Reminders",
+                                        "Keyboard shortcuts", "Frequently asked questions")]
+    sizes = {round(b.style.font_px, 1) for b in menu}
+    assert len(sizes) == 1, sizes
+
+
+def test_ocr_cache_after_scroll(ocr):
+    img = load_sample("web_en.png")
+    ocr.recognize(img)
+    before = dict(ocr.stats)
+    scrolled = img.copy()
+    scrolled[60:-90] = img[150:]
+    scrolled[-90:] = 255
+    lines = ocr.recognize(scrolled)
+    recognised = ocr.stats["recognised"] - before["recognised"]
+    assert lines and recognised <= 0.2 * len(lines)   # moved lines come from the cache

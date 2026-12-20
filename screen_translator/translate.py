@@ -27,6 +27,14 @@ class TranslateError(RuntimeError):
     pass
 
 
+class PartialTranslation(TranslateError):
+    """Some texts were translated before a request failed. `results` has "" for the missing ones."""
+
+    def __init__(self, message: str, results: list[str]):
+        super().__init__(message)
+        self.results = results
+
+
 class Translator:
     name = "base"
 
@@ -39,7 +47,8 @@ class GoogleFreeTranslator(Translator):
 
     name = "google_free"
     URL = "https://translate.googleapis.com/translate_a/single"
-    MAX_CHARS = 1800
+    CHUNK_CHARS = 600
+    MAX_PARALLEL = 4
 
     def __init__(self, timeout: float = 8.0):
         self.timeout = timeout
@@ -91,32 +100,56 @@ class GoogleFreeTranslator(Translator):
             self._cooldown_until = time.monotonic() + min(300.0, base * 2 ** (self._failures - 1))
 
     def translate_batch(self, texts: list[str], source: str, target: str) -> list[str]:
+        """Translate many texts in a few requests, sent in parallel.
+
+        Texts are packed one per line into chunks of about CHUNK_CHARS; the server's
+        latency grows with request size, so a few medium requests in parallel return
+        much sooner than one large one.
+        """
         out: list[Optional[str]] = [None] * len(texts)
+        chunks: list[list[int]] = []
         chunk: list[int] = []
         size = 0
-        chunks: list[list[int]] = []
         for i, t in enumerate(texts):
-            if chunk and size + len(t) + 1 > self.MAX_CHARS:
+            if chunk and size + len(t) + 1 > self.CHUNK_CHARS:
                 chunks.append(chunk)
                 chunk, size = [], 0
             chunk.append(i)
             size += len(t) + 1
         if chunk:
             chunks.append(chunk)
-        for ids in chunks:
+
+        def run(ids: list[int]) -> None:
             joined = "\n".join(texts[i].replace("\n", " ") for i in ids)
             result = self._request(joined, source, target).split("\n")
             if len(result) == len(ids):
                 for i, r in zip(ids, result):
                     out[i] = r.strip()
-            else:
-                # Google merged or split lines: fall back to one request per text.
-                log.debug("batch line mismatch (%d vs %d); translating individually", len(result), len(ids))
-                with ThreadPoolExecutor(max_workers=4) as ex:
-                    res = list(ex.map(lambda i: self._request(texts[i], source, target).strip(), ids))
-                for i, r in zip(ids, res):
-                    out[i] = r
-        return [o or "" for o in out]
+                return
+            # Google merged or split lines: fall back to one request per text.
+            log.debug("batch line mismatch (%d vs %d); translating individually", len(result), len(ids))
+            for i in ids:
+                out[i] = self._request(texts[i], source, target).strip()
+
+        errors: list[TranslateError] = []
+        if len(chunks) == 1:
+            try:
+                run(chunks[0])
+            except TranslateError as e:
+                errors.append(e)
+        else:
+            with ThreadPoolExecutor(max_workers=min(self.MAX_PARALLEL, len(chunks))) as ex:
+                for f in [ex.submit(run, ids) for ids in chunks]:
+                    try:
+                        f.result()
+                    except TranslateError as e:
+                        errors.append(e)
+        results = [o or "" for o in out]
+        if errors:
+            if any(results):
+                raise PartialTranslation(str(errors[0]), results)
+            raise errors[0]
+        return results
 
 
 class EchoTranslator(Translator):
@@ -194,6 +227,10 @@ class CachedTranslator:
             texts = list(dict.fromkeys(items[i][0] for i in ids))
             try:
                 res = self.engine.translate_batch(texts, src, target)
+            except PartialTranslation as e:
+                self.last_error = str(e)
+                log.warning("translation partly failed: %s", e)
+                res = e.results
             except TranslateError as e:
                 self.last_error = str(e)
                 log.warning("translation failed: %s", e)

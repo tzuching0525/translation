@@ -87,3 +87,34 @@ def test_rois_group_and_grow_to_patches():
     # most of the screen changed -> one full-frame pass
     dirty[:] = True
     assert w._rois(dirty, (H, W)) == [None]
+
+
+def test_looks_like_code():
+    from screen_translator.textutil import looks_like_code
+
+    for code in ['tracker init --board "Website redesign" --template kanban', "pip install -r requirements.txt",
+                 'print("hello");', "$ npm run build", "const myValue = getValue();"]:
+        assert looks_like_code(code), code
+    for prose in ["We have to hurry! The bridge won't hold", "Use the iPhone and macOS apps.",
+                  "Visit https://example.com for details", "Make sure you saved your work.", "well-known e-mail"]:
+        assert not looks_like_code(prose), prose
+
+
+def test_separate_items_and_list_markers():
+    from screen_translator.layout import _LIST_MARKER, _separate_items
+
+    assert _separate_items("Why tracking matters", "Before you begin")
+    assert not _separate_items("Getting started with", "Lighthouse")
+    assert not _separate_items("Privacy &", "Security")
+    assert not _separate_items("Choose how the application looks on your device. Changes", "be saved")
+    assert all(_LIST_MARKER.match(t) for t in ["• An account", "・項目", "1. First", "(2) Second", "- dash item"])
+    assert not any(_LIST_MARKER.match(t) for t in ["-5 degrees", "1.5 million", "A rough list"])
+
+
+def test_bold_rule():
+    from screen_translator.layout import is_bold
+
+    assert not is_bold(1.2, 15.0, soft=True)     # regular UI text
+    assert is_bold(1.61, 17.0, soft=True)        # semibold 16 px
+    assert is_bold(2.41, 25.5, soft=True)        # semibold 24 px
+    assert not is_bold(1.9, 25.5, soft=True)     # regular 24 px

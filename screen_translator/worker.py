@@ -67,7 +67,7 @@ class Worker(QObject):
         self._stop = False
         self._clear_cache = False
         self._thread: Optional[threading.Thread] = None
-        self._last_notice = 0.0
+        self._failing = False
         self._reset()
 
     # ------------------------------------------------------------ GUI-thread API
@@ -340,10 +340,17 @@ class Worker(QObject):
                 f"翻譯中｜辨識 {timings.get('ocr', 0):.2f}s・翻譯 {timings.get('translate', 0):.2f}s")
         if error:
             log.warning("translation error: %s", error)
-            self._hold_until = time.monotonic() + max(5.0, self._engine.cooldown_remaining())
-            if time.monotonic() - self._last_notice > 60:
-                self._last_notice = time.monotonic()
-                self.notice.emit(f"翻譯服務暫時無法使用：{error}")
+            wait = max(5.0, self._engine.cooldown_remaining())
+            self._hold_until = time.monotonic() + wait
+            throttled = "429" in error or "throttled" in error or "rate limited" in error
+            reason = "Google 暫時限制了翻譯請求" if throttled else "翻譯服務連線失敗"
+            self.status_changed.emit(f"{reason}，約 {max(1, round(wait / 60))} 分鐘後自動重試")
+            if not self._failing:  # tell the user once, not on every retry
+                self._failing = True
+                self.notice.emit(f"{reason}，原文會先保留，稍後自動重試")
+        elif timings and self._failing:
+            self._failing = False
+            self.notice.emit("翻譯服務已恢復")
 
     def _emit(self) -> None:
         ax, ay = self._area[0], self._area[1]

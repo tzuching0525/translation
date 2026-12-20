@@ -79,6 +79,7 @@ class LineStyle:
                                 # (x-height zone for Latin; y-range, or x-range if vertical)
     stroke_px: float            # typical glyph stroke width
     bg_flat: bool               # background around the line is a single colour
+    stroke_soft: bool = False   # stroke_px is a sub-pixel estimate from anti-aliased coverage
 
 
 @dataclass

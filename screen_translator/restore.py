@@ -169,9 +169,14 @@ def analyze_line(img_bgr: np.ndarray, line: OcrLine) -> Optional[LineStyle]:
     (ix0, iy0, ix1, iy1), (b0, b1) = found
     off = x0 if line.vertical else y0
 
-    dt = cv2.distanceTransform(fill.astype(np.uint8), cv2.DIST_L2, 3)
-    ridge = (dt > 0) & (dt >= cv2.dilate(dt, _K3))
-    stroke = float(max(1.0, 2.0 * np.median(dt[ridge]) - 1.0)) if ridge.any() else 1.0
+    stroke, soft = None, False
+    if not outline.any() and not shadow.any():
+        stroke = _soft_stroke(crop, bg_est, fg_bgr, mask)
+        soft = stroke is not None
+    if stroke is None:
+        dt = cv2.distanceTransform(fill.astype(np.uint8), cv2.DIST_L2, 3)
+        ridge = (dt > 0) & (dt >= cv2.dilate(dt, _K3))
+        stroke = float(max(1.0, 2.0 * np.median(dt[ridge]) - 1.0)) if ridge.any() else 1.0
 
     return LineStyle(
         mask=mask,
@@ -186,7 +191,31 @@ def analyze_line(img_bgr: np.ndarray, line: OcrLine) -> Optional[LineStyle]:
         band=(off + b0, off + b1),
         stroke_px=stroke,
         bg_flat=bg_flat,
+        stroke_soft=soft,
     )
+
+
+def _soft_stroke(crop: np.ndarray, bg: np.ndarray, fg_bgr: np.ndarray, mask: np.ndarray) -> Optional[float]:
+    """Mean stroke width with sub-pixel precision: 2 x ink area / outline length.
+
+    The ink area counts anti-aliased edge pixels by how much of the text colour they
+    hold (in sRGB, where fonts are blended), so regular and semibold weights, which
+    differ by a fraction of a pixel, can be told apart.
+    """
+    d = np.asarray(fg_bgr, np.float32) - bg.astype(np.float32)
+    n2 = (d * d).sum(axis=2)
+    ok = n2 > 30.0 ** 2
+    if ok.mean() < 0.5:
+        return None  # text barely differs from its background: coverage is unreliable
+    alpha = ((crop.astype(np.float32) - bg) * d).sum(axis=2) / np.where(ok, n2, 1.0)
+    region = cv2.dilate(mask.astype(np.uint8), _K3).astype(bool) & ok
+    alpha = np.clip(alpha, 0.0, 1.0) * region
+    solid = (alpha >= 0.5).astype(np.uint8)
+    contours, _ = cv2.findContours(solid, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+    perimeter = sum(cv2.arcLength(c, True) for c in contours)
+    if perimeter < 8:
+        return None
+    return float(2.0 * alpha.sum() / perimeter)
 
 
 def _shift(m: np.ndarray, dx: int, dy: int) -> np.ndarray:
