@@ -21,7 +21,8 @@
   - 單一視窗：譯文會跟著視窗移動（移動不需要重新辨識）；被其他視窗蓋住的部分不會畫上譯文，移開後馬上恢復；視窗縮到最小時隱藏，關閉後自動改回原本的範圍。
 - **多螢幕**：可選擇要翻譯哪一個螢幕。
 - **自然呈現**：偵測文字顏色、字級、粗體、描邊、陰影、對齊方式、直排（漫畫），並用該語言的系統 UI 字型排版（含避頭尾規則）。
-- **快取**：翻譯過的句子存在本機，同樣的字不會重複送出翻譯。
+- **離線翻譯**：翻譯在這台電腦上完成，完全免費、沒有次數限制，文字不會傳出電腦。
+- **快取**：翻譯過的句子存在本機，同樣的字不會重複翻譯。
 
 ## 安裝（Windows）
 
@@ -31,7 +32,9 @@
 setup.bat
 ```
 
-會在 `%LOCALAPPDATA%\screen-translator\venv` 建立虛擬環境並安裝套件（刻意放在 OneDrive 之外，避免同步大量檔案）。
+會在 `%LOCALAPPDATA%\screen-translator\venv` 建立虛擬環境、安裝套件，並下載離線翻譯模型（約 1.4 GB，只需下載一次，存在 `%LOCALAPPDATA%\ScreenTranslator\models`）。兩者都刻意放在 OneDrive 之外，避免同步大量檔案。
+
+模型下載中斷時再執行一次會從中斷處繼續；沒有先下載的話，程式第一次開啟時也會自動下載，畫面上方會顯示進度。
 
 ## 使用
 
@@ -51,21 +54,31 @@ run.bat
 
 設定、翻譯快取與記錄檔在 `%APPDATA%\ScreenTranslator\`。
 
-### 離線測試模式
+### 測試模式
 
 ```bat
 run_test.bat
 ```
 
-不連線翻譯，而是把辨識到的原文加上〔〕畫回原位，用來檢查擦除、位置與樣式是否自然（不會送出任何文字給 Google）。也可以在 Google 暫時限制請求時使用。
+不使用翻譯模型，而是把辨識到的原文加上〔〕畫回原位，用來單獨檢查擦除、位置與樣式是否自然。
 
-## 翻譯引擎與費用
+## 翻譯引擎
 
-使用 Google 翻譯的**免費網頁端點**（`translate.googleapis.com`，`client=gtx`）：
+使用 Meta 的 **NLLB-200** 翻譯模型（CTranslate2 int8，在 CPU 上執行）：
 
-- 不需要帳號、API 金鑰或信用卡，**不會產生任何費用**（官方的 Cloud Translation API 才需要付費，本程式沒有使用）。
-- 這是非官方端點：Google 可能暫時限制請求（HTTP 429）。發生時程式會暫停送出一段時間後自動重試，期間原文維持顯示。
-- **隱私**：畫面上辨識到、需要翻譯的文字會傳送給 Google。請勿在翻譯範圍內顯示敏感資料。
+- **完全離線**：不需要帳號或網路（只有第一次下載模型時需要），沒有費用、沒有次數限制，文字不會傳出這台電腦。
+- **兩種模型**（在設定中切換）：
+
+  | 模型 | 大小 | 整頁網頁（約 1400 字） | 一句遊戲台詞 |
+  | --- | --- | --- | --- |
+  | NLLB-200 1.3B（預設，品質較好） | 1.4 GB | 約 5.6 秒 | 約 1.3 秒 |
+  | NLLB-200 600M（速度較快） | 0.6 GB | 約 3 秒 | 約 0.6 秒 |
+
+  （Ryzen 5 5600G 實測；翻譯過的文字會快取，之後再出現不需要重新翻譯。）
+- 繁體中文：先翻成簡體中文再用 OpenCC 轉成台灣用語（軟件→軟體），比直接翻成繁體準確。
+- 常見的介面用字（Settings、Apply、Community…）使用內建詞彙表，避免單字缺少上下文而翻錯。
+- 品質比線上翻譯服務差一些，尤其是日文口語與很長的句子（偶爾會漏掉子句）。
+- **授權**：NLLB-200 模型為 CC-BY-NC 4.0，**僅限非商業使用**。
 
 ## 運作方式
 
@@ -73,7 +86,7 @@ run_test.bat
 2. **變化偵測**：比對縮小的灰階畫面，只處理有變化、且已經停止變動的區域；畫面變了的譯文會立即撤下，不會殘留過時的翻譯。
 3. **OCR**：RapidOCR（PaddleOCR PP-OCRv6 多語模型，onnxruntime CPU），可讀英文、日文（含直排）、中文。每一行的辨識結果依像素快取，捲動或切換後只需辨識新出現的行。
 4. **版面分析**：把行合併成段落，判斷對齊、文字顏色、字級、粗細、描邊與陰影（`layout.py`、`restore.py`）。
-5. **翻譯**：批次送出、結果快取（`translate.py`）。
+5. **翻譯**：離線模型逐句批次翻譯、結果快取（`offline.py`、`translate.py`）。
 6. **還原背景**：依背景類型使用純色填補、平滑漸層擬合或影像修補（inpainting）擦掉原文。
 7. **繪製**：用 Qt 依原本的樣式畫上譯文，放在點擊穿透、永遠在最上層的透明視窗中。
 
@@ -83,7 +96,7 @@ run_test.bat
 - 需要 Windows 10 2004 以上（疊加視窗排除擷取的功能）。
 - 背景持續動態（影片、動畫背景）上的文字：譯文區塊會在背景改變時撤下並重新翻譯。
 - 「單一視窗」的選擇不會保存，重新開啟程式後要再選一次（視窗每次開啟都是新的）。
-- 很短的介面用字（如 “Apply”）缺少上下文，機器翻譯可能不夠精準。
+- 很短、不在詞彙表裡的介面用字缺少上下文，翻譯可能不夠精準。
 - OCR 模型不支援韓文。
 - **macOS**：程式碼有對應的處理（擷取排除、`pynput` 快捷鍵），但尚未實際測試；需要在系統設定中允許「螢幕錄製」與「輔助使用」權限。
 
@@ -94,10 +107,10 @@ run_test.bat
 %LOCALAPPDATA%\screen-translator\venv\Scripts\python -m pytest
 ```
 
-- `tools/translate_image.py samples/*.png --out out/ [--debug]`：對圖片跑完整流程，輸出翻譯後的畫面與偵測結果（`--engine echo` 可離線測試）。
+- `tools/translate_image.py samples/*.png --out out/ [--debug] [--model ...]`：對圖片跑完整流程，輸出翻譯後的畫面與偵測結果（`--engine echo` 不使用翻譯模型）。
 - `tools/make_samples.py`：重新產生 `samples/` 裡的測試畫面。
-- `tools/bench.py [圖片]`：測量各階段耗時（首次、重複、模擬捲動後），離線執行。
-- 開發時大量重複測試請用 `--engine echo`：反覆送出整頁文字給 Google 很容易被暫時限制（HTTP 429）。
+- `tools/bench.py [圖片] [--engine offline]`：測量各階段耗時（首次、重複、模擬捲動後）。
+- `python -m screen_translator.models [模型名稱]`：預先下載翻譯模型。
 - 設定環境變數 `SCREEN_TRANSLATOR_DEBUG=1` 可在記錄檔看到每次處理的耗時。
 
 ### 程式結構
@@ -111,7 +124,10 @@ run_test.bat
 | `screen_translator/layout.py` | 行 → 段落、字級、對齊 |
 | `screen_translator/restore.py` | 文字樣式分析與背景還原 |
 | `screen_translator/render.py` | 譯文排版與繪製（橫排／直排、描邊、陰影） |
-| `screen_translator/translate.py` | Google 免費端點、快取 |
+| `screen_translator/offline.py` | 離線翻譯（NLLB-200 + CTranslate2）、斷句與標點處理 |
+| `screen_translator/models.py` | 翻譯模型的下載（固定版本、續傳、SHA-256 驗證）與存放位置 |
+| `screen_translator/glossary.py` | 常見介面用字的固定譯名 |
+| `screen_translator/translate.py` | 翻譯介面與快取 |
 | `screen_translator/overlay.py` | 點擊穿透的疊加視窗 |
 | `screen_translator/capture.py` | 螢幕列舉、擷取與座標換算 |
 | `screen_translator/osutil.py` | Windows／macOS 系統相關功能（擷取排除、全域快捷鍵） |

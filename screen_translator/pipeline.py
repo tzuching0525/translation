@@ -43,7 +43,7 @@ class Pipeline:
     def _engine_source(self, lang: str) -> str:
         if self.source != "auto":
             return self.source
-        return {"ja": "ja", "ko": "ko", "zh": "auto"}.get(lang, "auto")
+        return lang if lang in ("en", "ja", "ko", "zh") else "auto"
 
     def run(self, frame_bgr: np.ndarray, roi: Optional[Rect] = None, keep_composite: bool = False) -> PipelineResult:
         t = {"start": time.perf_counter()}
@@ -71,7 +71,7 @@ class Pipeline:
         if shown or keep_composite:
             H, W = frame_bgr.shape[:2]
             for b in shown:
-                b.room = _free_room(b, blocks, W)
+                b.room = _free_room(b, blocks, frame_bgr)
             all_text = build_text_mask(frame_bgr.shape[:2], [s for b in blocks for s in b.styles])
             restored = erase_blocks(frame_bgr, shown, all_text)
             composite = self.renderer.draw(restored, shown)
@@ -102,13 +102,22 @@ def _norm(s: str) -> str:
     return "".join(s.split()).lower()
 
 
-def _free_room(b: TextBlock, blocks: list[TextBlock], width: int) -> Optional[Rect]:
-    """Space a one-line, left-aligned label may grow into: to its right, up to the next text."""
+def _free_room(b: TextBlock, blocks: list[TextBlock], img: np.ndarray) -> Optional[Rect]:
+    """Space a one-line, left-aligned label may grow into: to its right, up to the next text,
+    a border or a change of background (a box edge, a button)."""
     if b.vertical or len(b.lines) != 1 or b.style is None or b.style.align != "left":
         return None
     x0, y0, x1, y1 = b.rect
     em = b.style.font_px
+    width = img.shape[1]
     limit = min(width, x1 + max(0.8 * (x1 - x0), 3 * em))
+    if int(limit) > x1 + 3 and y1 > y0:
+        strip = img[y0:y1, x1:int(limit)].astype(np.int16)
+        ref = np.median(strip[:, :3].reshape(-1, 3), axis=0)
+        changed = (np.abs(strip - ref).max(axis=2) > 40).mean(axis=0) > 0.5
+        hit = np.flatnonzero(changed)
+        if hit.size:
+            limit = min(limit, x1 + hit[0] - 0.3 * em)
     for o in blocks:
         if o is b:
             continue

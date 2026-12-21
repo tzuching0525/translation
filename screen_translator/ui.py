@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from .capture import Monitor
 from .config import SOURCE_LANGS, TARGET_LANGS, Config
+from .models import MODELS, is_installed, spec_for
 from .osutil import exclude_from_capture
 from .render import default_font_family
 from .wintrack import WindowInfo, cursor_pos, window_at
@@ -55,6 +56,12 @@ class SettingsDialog(QDialog):
             self.target.addItem(label, code)
         self.target.setCurrentIndex(max(0, self.target.findData(cfg.target)))
 
+        self.model = QComboBox()
+        for name, spec in MODELS.items():
+            state = "已下載" if is_installed(spec) else f"需下載約 {spec.size / 1e9:.1f} GB"
+            self.model.addItem(f"{spec.label}　{state}", name)
+        self.model.setCurrentIndex(max(0, self.model.findData(spec_for(cfg.model).name)))
+
         self.hotkey = QKeySequenceEdit(QKeySequence(cfg.hotkey))
         if hasattr(self.hotkey, "setMaximumSequenceLength"):
             self.hotkey.setMaximumSequenceLength(1)
@@ -90,6 +97,7 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         form.addRow("原文語言", self.source)
         form.addRow("翻譯成", self.target)
+        form.addRow("翻譯模型", self.model)
         form.addRow("開關快捷鍵", self.hotkey)
         form.addRow("翻譯的螢幕", self.monitor)
         form.addRow("偵測間隔", self.interval)
@@ -100,8 +108,8 @@ class SettingsDialog(QDialog):
         cache_row.addWidget(self._cleared, 1)
         form.addRow("快取", cache_row)
 
-        note = QLabel("翻譯使用 Google 翻譯的免費網頁端點（不需金鑰、不會產生費用），"
-                      "畫面上辨識到的文字會傳送給 Google 進行翻譯。")
+        note = QLabel("翻譯完全在這台電腦上進行（離線模型 NLLB-200），文字不會傳出去，"
+                      "也沒有使用次數限制。模型只在第一次使用時下載。")
         note.setWordWrap(True)
         note.setStyleSheet("color: gray;")
 
@@ -129,6 +137,7 @@ class SettingsDialog(QDialog):
         cfg = self._cfg.copy()
         cfg.source = self.source.currentData()
         cfg.target = self.target.currentData()
+        cfg.model = self.model.currentData()
         seq = self.hotkey.keySequence()
         if not seq.isEmpty():
             cfg.hotkey = seq.toString(QKeySequence.PortableText).split(", ")[0]

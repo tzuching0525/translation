@@ -1,7 +1,7 @@
 """Run the full pipeline on image files and save what the overlay would show.
 
 Usage:
-  python tools/translate_image.py samples/*.png --out out/ [--engine google|echo] [--target zh-TW]
+  python tools/translate_image.py samples/*.png --out out/ [--engine offline|echo] [--model NAME] [--target zh-TW]
 
 For each input it writes <name>.translated.png (the screen as the user would see it)
 and prints the detected blocks and stage timings.
@@ -19,11 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 
+from screen_translator.models import MODELS, download, is_installed, spec_for  # noqa: E402
 from screen_translator.ocr import OcrEngine  # noqa: E402
+from screen_translator.offline import OfflineTranslator  # noqa: E402
 from screen_translator.pipeline import Pipeline  # noqa: E402
 from screen_translator.render import Renderer  # noqa: E402
-from screen_translator.translate import (CachedTranslator, EchoTranslator,  # noqa: E402
-                                         GoogleFreeTranslator, TranslationCache)
+from screen_translator.translate import CachedTranslator, EchoTranslator, TranslationCache  # noqa: E402
 
 
 def imread(path: Path) -> np.ndarray:
@@ -40,7 +41,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("images", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=Path("out"))
-    ap.add_argument("--engine", choices=["google", "echo"], default="google")
+    ap.add_argument("--engine", choices=["offline", "echo"], default="offline")
+    ap.add_argument("--model", choices=sorted(MODELS), default="", help="offline model (default: the app default)")
     ap.add_argument("--source", default="auto")
     ap.add_argument("--target", default="zh-TW")
     ap.add_argument("--font", default=None)
@@ -48,7 +50,14 @@ def main() -> None:
     args = ap.parse_args()
 
     app = QGuiApplication.instance() or QGuiApplication(sys.argv)  # noqa: F841  (fonts need it)
-    engine = GoogleFreeTranslator() if args.engine == "google" else EchoTranslator()
+    if args.engine == "offline":
+        spec = spec_for(args.model)
+        if not is_installed(spec):
+            print(f"downloading {spec.name} ({spec.size / 1e9:.1f} GB)...")
+            download(spec)
+        engine = OfflineTranslator(spec)
+    else:
+        engine = EchoTranslator()
     translator = CachedTranslator(engine, TranslationCache(None))
     pipe = Pipeline(OcrEngine(), translator, Renderer(args.target, args.font), args.source, args.target)
     args.out.mkdir(parents=True, exist_ok=True)

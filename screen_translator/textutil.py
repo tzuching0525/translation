@@ -67,6 +67,9 @@ def lang_family(code: str) -> str:
     return code.split("-")[0]
 
 
+_STAT_LINE = re.compile(r"^[A-Z]{2,4}\.?:?\s*[\d][\d\s/.,:%+\-]*$")
+
+
 def should_translate(text: str, lang: str, source: str, target: str, han_as_japanese: bool) -> bool:
     """Decide locally, without a network call, whether a block needs translating.
 
@@ -76,6 +79,8 @@ def should_translate(text: str, lang: str, source: str, target: str, han_as_japa
     """
     if lang == "none":
         return False
+    if _STAT_LINE.match(text.strip()):
+        return False  # "HP 120/150", "LV 12": an abbreviation and numbers reads the same translated
     if lang == "en" and looks_like_code(text):
         return False  # commands, code, paths: translating them would break them
     if lang == "zh" and han_as_japanese:
@@ -109,9 +114,20 @@ def join_lines(lines: list[str], cjk: bool) -> str:
     return out
 
 
+_JA = "\u3040-\u30ff\u3400-\u9fff"
+_JA_PUNCT = {"?": "？", "!": "！", ",": "、"}
+
+
 def normalize_ocr_text(text: str) -> str:
     text = unicodedata.normalize("NFKC", text) if _needs_nfkc(text) else text
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    if re.search(r"[\u3040-\u30ff]", text):
+        # OCR often reads Japanese punctuation as ASCII ("なんで.ここに"); the translation
+        # model reads "、" and "？" much better.
+        text = re.sub(rf"(?<=[{_JA}])\.(?=[{_JA}「『])", "、", text)
+        text = re.sub(rf"(?<=[{_JA}])\.$", "。", text)
+        text = re.sub(rf"(?<=[{_JA}])[?!,]", lambda m: _JA_PUNCT[m.group(0)], text)
+    return text
 
 
 def _needs_nfkc(text: str) -> bool:

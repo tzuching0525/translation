@@ -33,7 +33,9 @@ from .ocr import OcrEngine
 from .overlay import OverlayItem
 from .pipeline import Pipeline
 from .render import Renderer
-from .translate import CachedTranslator, EchoTranslator, GoogleFreeTranslator, TranslationCache
+from .models import download, spec_for
+from .offline import OfflineTranslator
+from .translate import CachedTranslator, EchoTranslator, TranslationCache, Translator
 from .wintrack import WindowTarget, intersect, window_state
 
 log = logging.getLogger(__name__)
@@ -79,6 +81,8 @@ class Worker(QObject):
         self._clear_cache = False
         self._thread: Optional[threading.Thread] = None
         self._failing = False
+        self._model_ready = False
+        self._next_model_try = 0.0
         self._reset()
 
     # ------------------------------------------------------------ GUI-thread API
@@ -126,12 +130,7 @@ class Worker(QObject):
         try:
             self.status_changed.emit("正在載入 OCR 模型…")
             self._ocr = OcrEngine(min_score=self._cfg.min_score, threads=self._cfg.ocr_threads)
-            # SCREEN_TRANSLATOR_ENGINE=echo: offline test mode that redraws the original text
-            # in 〔〕 instead of translating it, to check erasing and layout without Google.
-            if os.environ.get("SCREEN_TRANSLATOR_ENGINE") == "echo":
-                self._engine = EchoTranslator()
-            else:
-                self._engine = GoogleFreeTranslator()
+            self._engine = self._make_engine(self._cfg)
             self._cache = TranslationCache(app_dir() / "translations.sqlite3")
             self._translator = CachedTranslator(self._engine, self._cache)
             self._pipeline = self._make_pipeline(self._cfg)
@@ -140,12 +139,19 @@ class Worker(QObject):
             log.exception("initialisation failed")
             self.status_changed.emit(f"初始化失敗：{e}")
             return
-        threading.Thread(target=self._warm_up, daemon=True).start()
         log.info("worker ready, target %s", self._target)
 
         while not self._stop:
             t0 = time.monotonic()
             self._apply_requests()
+            if not self._model_ready:
+                if t0 >= self._next_model_try:
+                    self._model_ready = self._prepare_model()
+                    self._next_model_try = time.monotonic() + 30.0
+                if not self._model_ready:
+                    self._wake.wait(1.0)
+                    self._wake.clear()
+                    continue
             if not self._enabled:
                 self.status_changed.emit("已暫停")
                 self._wake.wait()
@@ -161,12 +167,52 @@ class Worker(QObject):
                 self._wake.clear()
         self._grabber.close()
 
-    def _warm_up(self) -> None:
-        """Open the HTTPS connection early so the first real translation is fast."""
+    @staticmethod
+    def _make_engine(cfg: Config) -> Translator:
+        # SCREEN_TRANSLATOR_ENGINE=echo: test mode that redraws the original text in 〔〕
+        # instead of translating it, to check erasing and layout without a translation model.
+        if os.environ.get("SCREEN_TRANSLATOR_ENGINE") == "echo":
+            return EchoTranslator()
+        return OfflineTranslator(spec_for(cfg.model))
+
+    def _prepare_model(self) -> bool:
+        """Download the translation model the first time, then load it. False: try again later."""
+        eng = self._engine
+        if not isinstance(eng, OfflineTranslator):
+            return True
+        if not eng.installed:
+            spec = eng.spec
+            size = f"約 {spec.size / 1e9:.1f} GB，只需要下載一次"
+            self.notice.emit(f"第一次使用，正在下載翻譯模型（{size}）")
+            last = [time.monotonic()]
+
+            def progress(done: int, total: int) -> None:
+                now = time.monotonic()
+                if now - last[0] >= 2.0:
+                    last[0] = now
+                    pct = done * 100 // max(1, total)
+                    self.status_changed.emit(f"正在下載翻譯模型 {pct}%")
+                    self.notice.emit(f"正在下載翻譯模型 {pct}%（{size}）")
+
+            try:
+                download(spec, progress, cancelled=lambda: self._stop)
+            except Exception as e:  # noqa: BLE001 - network, disk or verification problems
+                if self._stop:
+                    return False
+                log.warning("model download failed: %s", e)
+                self.status_changed.emit("翻譯模型下載失敗，30 秒後重試")
+                self.notice.emit("翻譯模型下載失敗，請確認網路連線，稍後會自動重試")
+                return False
+            self.notice.emit("翻譯模型下載完成，開始翻譯")
+        self.status_changed.emit("正在載入翻譯模型…")
         try:
-            self._engine.translate_batch(["OK"], "en", self._cfg.target)
+            eng.load()
         except Exception as e:  # noqa: BLE001
-            log.info("warm-up request failed: %s", e)
+            log.exception("could not load the translation model")
+            self.status_changed.emit(f"翻譯模型載入失敗：{e}")
+            return False
+        self.status_changed.emit("翻譯中")
+        return True
 
     def _make_pipeline(self, cfg: Config) -> Pipeline:
         renderer = Renderer(cfg.target, cfg.font_family or None)
@@ -184,7 +230,13 @@ class Worker(QObject):
             old = self._cfg
             if (cfg.min_score, cfg.ocr_threads) != (old.min_score, old.ocr_threads):
                 self._ocr = OcrEngine(min_score=cfg.min_score, threads=cfg.ocr_threads)
-            if (cfg.source, cfg.target, cfg.font_family, cfg.min_score, cfg.ocr_threads) != (
+            model_changed = spec_for(cfg.model) != spec_for(old.model)
+            if model_changed:
+                self._engine = self._make_engine(cfg)
+                self._translator = CachedTranslator(self._engine, self._cache)
+                self._model_ready = False
+                self._next_model_try = 0.0
+            if model_changed or (cfg.source, cfg.target, cfg.font_family, cfg.min_score, cfg.ocr_threads) != (
                     old.source, old.target, old.font_family, old.min_score, old.ocr_threads):
                 self._cfg = cfg
                 self._pipeline = self._make_pipeline(cfg)
@@ -422,17 +474,14 @@ class Worker(QObject):
                 f"翻譯中｜辨識 {timings.get('ocr', 0):.2f}s・翻譯 {timings.get('translate', 0):.2f}s")
         if error:
             log.warning("translation error: %s", error)
-            wait = max(5.0, getattr(self._engine, "cooldown_remaining", lambda: 0.0)())
-            self._hold_until = time.monotonic() + wait
-            throttled = "429" in error or "throttled" in error or "rate limited" in error
-            reason = "Google 暫時限制了翻譯請求" if throttled else "翻譯服務連線失敗"
-            self.status_changed.emit(f"{reason}，約 {max(1, round(wait / 60))} 分鐘後自動重試")
+            self._hold_until = time.monotonic() + 10.0
+            self.status_changed.emit("翻譯失敗，10 秒後重試")
             if not self._failing:  # tell the user once, not on every retry
                 self._failing = True
-                self.notice.emit(f"{reason}，原文會先保留，稍後自動重試")
+                self.notice.emit("翻譯失敗，原文會先保留，稍後自動重試")
         elif timings and self._failing:
             self._failing = False
-            self.notice.emit("翻譯服務已恢復")
+            self.notice.emit("翻譯已恢復")
 
     def _emit(self) -> None:
         ax, ay = self._area[0], self._area[1]

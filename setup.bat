@@ -10,6 +10,11 @@ if not exist "%VENV%\Scripts\python.exe" (
 "%VENV%\Scripts\python.exe" -m pip install --upgrade pip || goto :error
 "%VENV%\Scripts\python.exe" -m pip install -r "%~dp0requirements.txt" || goto :error
 echo.
+echo Downloading the offline translation model (only needed once)...
+pushd "%~dp0"
+"%VENV%\Scripts\python.exe" -m screen_translator.models
+popd
+echo.
 echo Done. Start the app with run.bat
 pause
 exit /b 0

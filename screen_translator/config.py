@@ -42,6 +42,7 @@ class Config:
     interval_ms: int = 250              # how often the screen is checked for changes
     settle_ms: int = 1500               # longest wait for changing content to settle before translating anyway
     font_family: str = ""               # "" = pick a native UI font for the target language
+    model: str = ""                     # offline translation model (models.MODELS); "" = the default
     min_score: float = 0.6              # OCR confidence below which a line is ignored
     ocr_threads: int = 0                # 0 = onnxruntime default
     extra: dict = field(default_factory=dict)

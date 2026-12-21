@@ -30,6 +30,10 @@ def test_should_translate_rules():
     assert should_translate("アリア", "ja", "ja", "zh-TW", False)
     assert not should_translate("123", "none", "auto", "zh-TW", False)
     assert not should_translate("Hello", "en", "auto", "en", False)
+    # an abbreviation with numbers reads the same in any language
+    assert not should_translate("HP 120/150", "en", "auto", "zh-TW", False)
+    assert not should_translate("EXP: 1,500", "en", "auto", "zh-TW", False)
+    assert should_translate("Version 2.4.1", "en", "auto", "zh-TW", False)
 
 
 def test_join_lines():

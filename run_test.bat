@@ -1,6 +1,6 @@
 @echo off
 rem Offline test mode: redraws the original text in brackets instead of translating it.
-rem Use it to check erasing, placement and styling without sending anything to Google.
+rem Use it to check erasing, placement and styling without a translation model.
 set "VENV=%LOCALAPPDATA%\screen-translator\venv"
 if not exist "%VENV%\Scripts\pythonw.exe" (
     echo Virtual environment not found. Run setup.bat first.

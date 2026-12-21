@@ -1,6 +1,6 @@
 """Measure pipeline speed on a sample: cold start, warm repeat, and after a simulated scroll.
 
-Usage:  python tools/bench.py [samples/web_en.png] [--engine echo|google]
+Usage:  python tools/bench.py [samples/web_en.png] [--engine echo|offline] [--model NAME]
 """
 from __future__ import annotations
 
@@ -16,11 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 
+from screen_translator.models import MODELS, spec_for  # noqa: E402
 from screen_translator.ocr import OcrEngine  # noqa: E402
+from screen_translator.offline import OfflineTranslator  # noqa: E402
 from screen_translator.pipeline import Pipeline  # noqa: E402
 from screen_translator.render import Renderer  # noqa: E402
-from screen_translator.translate import (CachedTranslator, EchoTranslator,  # noqa: E402
-                                         GoogleFreeTranslator, TranslationCache)
+from screen_translator.translate import CachedTranslator, EchoTranslator, TranslationCache  # noqa: E402
 
 
 def scrolled(img: np.ndarray, dy: int) -> np.ndarray:
@@ -35,7 +36,8 @@ def scrolled(img: np.ndarray, dy: int) -> np.ndarray:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("image", nargs="?", default="samples/web_en.png")
-    ap.add_argument("--engine", choices=["echo", "google"], default="echo")
+    ap.add_argument("--engine", choices=["echo", "offline"], default="echo")
+    ap.add_argument("--model", choices=sorted(MODELS), default="")
     args = ap.parse_args()
     app = QGuiApplication.instance() or QGuiApplication(sys.argv)  # noqa: F841
 
@@ -43,7 +45,11 @@ def main() -> None:
     t = time.perf_counter()
     ocr = OcrEngine()
     print(f"load models: {1000 * (time.perf_counter() - t):.0f} ms")
-    engine = EchoTranslator() if args.engine == "echo" else GoogleFreeTranslator()
+    engine = EchoTranslator() if args.engine == "echo" else OfflineTranslator(spec_for(args.model))
+    if isinstance(engine, OfflineTranslator):
+        t = time.perf_counter()
+        engine.load()
+        print(f"load translation model: {1000 * (time.perf_counter() - t):.0f} ms")
     pipe = Pipeline(ocr, CachedTranslator(engine, TranslationCache(None)), Renderer("zh-TW"), "auto", "zh-TW")
 
     def run(label: str, frame: np.ndarray) -> None:

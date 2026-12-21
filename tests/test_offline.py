@@ -1,0 +1,160 @@
+"""Offline translation: sentence splitting, the model downloader, and (if downloaded) the model itself."""
+import hashlib
+import re
+
+import pytest
+
+from screen_translator import models
+from screen_translator.offline import split_sentences
+
+
+def test_split_sentences():
+    assert split_sentences("We have to hurry! The bridge is about to fall.", "en") == [
+        "We have to hurry!", "The bridge is about to fall."]
+    assert split_sentences("Version 2.4.1 is out. Changes are\napplied immediately.", "en") == [
+        "Version 2.4.1 is out.", "Changes are applied immediately."]
+    assert split_sentences("Settings", "en") == ["Settings"]
+    assert split_sentences("橋が落ちる前に、急いで渡ろう。「本当に？」大丈夫", "ja") == [
+        "橋が落ちる前に、急いで渡ろう。", "「本当に？」", "大丈夫"]
+
+
+def test_model_specs_are_pinned():
+    for spec in models.MODELS.values():
+        assert spec.files and spec.size > 100_000_000
+        for f in spec.files:
+            assert re.fullmatch(r"[0-9a-f]{40}", f.revision)      # a commit, not a branch
+            if f.path.endswith((".bin", ".model")):
+                assert f.sha256 and len(f.sha256) == 64
+
+
+class _FakeResponse:
+    def __init__(self, data: bytes, status: int):
+        self.data, self.status_code = data, status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def iter_content(self, n):
+        for i in range(0, len(self.data), 7):
+            yield self.data[i:i + 7]
+
+
+class _FakeSession:
+    def __init__(self, files, calls):
+        self.files, self.calls = files, calls
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get(self, url, headers=None, stream=False, timeout=None):
+        name = url.rsplit("/", 1)[1]
+        rng = (headers or {}).get("Range")
+        self.calls.append((name, rng))
+        data = self.files[name]
+        if rng:
+            return _FakeResponse(data[int(rng[6:-1]):], 206)
+        return _FakeResponse(data, 200)
+
+
+def test_download_resumes_and_verifies(tmp_path, monkeypatch):
+    blob, small = b"model-bytes-" * 50, b'{"a": 1}'
+    spec = models.ModelSpec("fake", "fake", (
+        models.ModelFile("x/y", "0" * 40, "model.bin", len(blob), hashlib.sha256(blob).hexdigest()),
+        models.ModelFile("x/y", "0" * 40, "config.json", len(small)),
+    ))
+    calls = []
+    monkeypatch.setattr(models, "models_root", lambda: tmp_path)
+    monkeypatch.setattr(models.requests, "Session", lambda: _FakeSession(
+        {"model.bin": blob, "config.json": small}, calls))
+    # an earlier, interrupted download left part of the big file behind
+    (tmp_path / "fake").mkdir()
+    (tmp_path / "fake" / "model.bin.part").write_bytes(blob[:100])
+    seen = []
+    models.download(spec, lambda d, t: seen.append((d, t)))
+    assert models.is_installed(spec)
+    assert (tmp_path / "fake" / "model.bin").read_bytes() == blob
+    assert ("model.bin", "bytes=100-") in calls          # resumed, not restarted
+    assert seen[-1] == (spec.size, spec.size)
+    # a corrupted download is rejected and removed
+    bad = models.ModelSpec("bad", "bad", (models.ModelFile("x/y", "0" * 40, "model.bin", len(blob), "f" * 64),))
+    with pytest.raises(models.DownloadError):
+        models.download(bad)
+    assert not (tmp_path / "bad" / "model.bin").exists() and not (tmp_path / "bad" / "model.bin.part").exists()
+
+
+def _installed_model():
+    for spec in (models.DEFAULT, *models.MODELS.values()):
+        if models.is_installed(spec):
+            return spec
+    pytest.skip("no offline model downloaded (run: python -m screen_translator.models)")
+
+
+def test_offline_translation_real_model():
+    pytest.importorskip("ctranslate2")
+    from screen_translator.offline import OfflineTranslator
+
+    tr = OfflineTranslator(_installed_model())
+    zh = tr.translate_batch(["Settings", "We have to hurry! The bridge is about to fall."], "en", "zh-TW")
+    ja = tr.translate_batch(["橋が落ちる前に、急いで渡ろう。"], "ja", "zh-TW")
+    for text in zh + ja:
+        assert re.search(r"[\u4e00-\u9fff]", text), text
+        assert not re.search(r"[\u3040-\u30ff]", text), text          # no kana left
+    assert "设" not in zh[0] and "桥" not in ja[0]                     # Traditional, not Simplified
+    en = tr.translate_batch(["設定"], "zh", "en")
+    assert re.search(r"[A-Za-z]", en[0])
+
+
+def test_glossary_only_exact_labels():
+    from screen_translator import glossary
+
+    conv = lambda t, profile: f"<{profile}:{t}>"   # noqa: E731 - stands in for OpenCC
+    assert glossary.lookup("  Community ", "en", "zh-TW", conv) == "社群"
+    assert glossary.lookup("PRIVACY & SECURITY", "auto", "zh-TW", conv) == "隱私權與安全性"
+    assert glossary.lookup("Settings", "en", "zh-CN", conv) == "<tw2sp:設定>"
+    assert glossary.lookup("Join our community", "en", "zh-TW", conv) is None    # longer text: the model
+    assert glossary.lookup("Settings", "en", "ja", conv) is None
+    assert glossary.lookup("Settings", "ja", "zh-TW", conv) is None
+
+
+def test_cjk_punctuation():
+    from screen_translator.offline import cjk_punctuation
+
+    assert cjk_punctuation("我們必須趕緊!橋不會長久,衛隊就在後面.", "zh-TW") == "我們必須趕緊！橋不會長久，衛隊就在後面。"
+    assert cjk_punctuation("版本 2.4.1 (建置 1187)", "zh-TW") == "版本 2.4.1 (建置 1187)"
+    assert cjk_punctuation("時間:10:30", "zh-TW") == "時間:10:30"
+    assert cjk_punctuation("待って,まだ.", "ja") == "待って、まだ。"
+
+
+def test_worker_downloads_model_on_first_use(tmp_path, monkeypatch, qapp):
+    """First run: the worker downloads the model, tells the user how it is going, then loads it."""
+    from screen_translator import worker as wmod
+    from screen_translator.config import Config
+    from screen_translator.offline import OfflineTranslator
+
+    spec = models.ModelSpec("fake", "fake", (models.ModelFile("x/y", "0" * 40, "model.bin", 10),))
+    monkeypatch.setattr(models, "models_root", lambda: tmp_path)
+
+    def fake_download(s, progress, cancelled):
+        progress(5, 10)
+        (tmp_path / "fake").mkdir()
+        (tmp_path / "fake" / "model.bin").write_bytes(b"0123456789")
+        progress(10, 10)
+
+    monkeypatch.setattr(wmod, "download", fake_download)
+    monkeypatch.setattr(wmod.time, "monotonic", iter(range(0, 10_000, 5)).__next__)  # 5 s per call
+    w = wmod.Worker(Config(), (0, 0, 100, 100))
+    w._engine = OfflineTranslator(spec)
+    monkeypatch.setattr(w._engine, "load", lambda: None)
+    notices, statuses = [], []
+    w.notice.connect(notices.append)
+    w.status_changed.connect(statuses.append)
+    assert w._prepare_model()
+    assert notices[0].startswith("第一次使用") and "下載翻譯模型" in notices[0]
+    assert any("%" in n for n in notices) and notices[-1].startswith("翻譯模型下載完成")
+    assert statuses[-1] == "翻譯中"

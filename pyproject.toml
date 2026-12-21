@@ -16,6 +16,9 @@ dependencies = [
     "numpy>=1.26",
     "mss>=9.0",
     "requests>=2.31",
+    "ctranslate2>=4.5",
+    "sentencepiece>=0.2",
+    "opencc>=1.1",
     "pynput>=1.7; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",
 ]
