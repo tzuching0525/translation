@@ -1,10 +1,11 @@
-"""Tray icon, settings dialog and the drag-to-select region picker."""
+"""Tray icon, settings dialog, the drag-to-select region picker and the window picker."""
 from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import (QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap)
+from PySide6.QtCore import QObject, QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QIcon, QKeySequence, QPainter, QPainterPath, QPen,
+                           QPixmap)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox, QFormLayout,
                                QHBoxLayout, QKeySequenceEdit, QLabel, QPushButton, QSpinBox, QVBoxLayout,
                                QWidget)
@@ -13,6 +14,7 @@ from .capture import Monitor
 from .config import SOURCE_LANGS, TARGET_LANGS, Config
 from .osutil import exclude_from_capture
 from .render import default_font_family
+from .wintrack import WindowInfo, cursor_pos, window_at
 
 
 def make_icon(active: bool) -> QIcon:
@@ -224,3 +226,120 @@ class RegionSelector(QWidget):
         self.close()
         if region is not None or full:
             self.selected.emit(region)
+
+
+def short_title(title: str, n: int = 28) -> str:
+    title = " ".join(title.split()) or "（無標題）"
+    return title if len(title) <= n else title[:n - 1] + "…"
+
+
+def _pill(p: QPainter, text: str, x: float, y: float, size: float, center: bool = False) -> None:
+    """Text on a dark rounded label, readable on any background."""
+    f = QFont(p.font())
+    f.setPointSizeF(size)
+    fm = QFontMetricsF(f)
+    w, h = fm.horizontalAdvance(text) + 28, fm.height() + 14
+    r = QRectF(x - w / 2 if center else x, y, w, h)
+    path = QPainterPath()
+    path.addRoundedRect(r, h / 2, h / 2)
+    p.fillPath(path, QColor(20, 20, 24, 220))
+    p.setFont(f)
+    p.setPen(QColor(255, 255, 255))
+    p.drawText(r, Qt.AlignCenter, text)
+
+
+class WindowPicker(QObject):
+    """Dims every screen and highlights the window under the mouse; a click picks that window."""
+
+    picked = Signal(int, str)   # hwnd, title
+    closed = Signal()
+
+    def __init__(self, monitors: list[Monitor]):
+        super().__init__()
+        self._layers = [_PickLayer(self, m) for m in monitors if m.screen is not None]
+        self.hover: Optional[WindowInfo] = None
+        self._timer = QTimer(self, interval=30, timeout=self._poll)
+        self._done = False
+
+    def begin(self) -> None:
+        for layer in self._layers:
+            layer.show()
+            exclude_from_capture(layer)
+        self._poll()
+        x, y = cursor_pos()
+        for layer in self._layers:
+            r = layer.monitor.rect
+            if r[0] <= x < r[2] and r[1] <= y < r[3]:
+                layer.raise_()
+                layer.activateWindow()
+                layer.setFocus()
+        self._timer.start()
+
+    def _poll(self) -> None:
+        info = window_at(*cursor_pos())
+        old = self.hover
+        if (info and (info.hwnd, info.frame, info.title)) != (old and (old.hwnd, old.frame, old.title)):
+            self.hover = info
+            for layer in self._layers:
+                layer.update()
+
+    def click(self, button) -> None:
+        if button == Qt.RightButton:
+            self.finish()
+            return
+        if button != Qt.LeftButton:
+            return
+        self._poll()
+        if self.hover is None:
+            return
+        hwnd, title = self.hover.hwnd, self.hover.title
+        self.finish()
+        self.picked.emit(hwnd, title)
+
+    def finish(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self._timer.stop()
+        for layer in self._layers:
+            layer.close()
+        self.closed.emit()
+
+
+class _PickLayer(QWidget):
+    def __init__(self, picker: WindowPicker, monitor: Monitor):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setCursor(Qt.PointingHandCursor)
+        self.picker = picker
+        self.monitor = monitor
+        self.setScreen(monitor.screen)
+        self.setGeometry(monitor.screen.geometry())
+
+    def paintEvent(self, _e) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 100))
+        info = self.picker.hover
+        if info is not None:
+            x0, y0 = self.monitor.to_logical(info.frame[0], info.frame[1])
+            x1, y1 = self.monitor.to_logical(info.frame[2], info.frame[3])
+            r = QRectF(x0, y0, x1 - x0, y1 - y0)
+            if r.intersects(QRectF(self.rect())):
+                p.setCompositionMode(QPainter.CompositionMode_Clear)
+                p.fillRect(r, Qt.transparent)
+                p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                p.setPen(QPen(QColor(59, 130, 246), 4))
+                p.drawRect(r.adjusted(2, 2, -2, -2))
+                vis = r.intersected(QRectF(self.rect()))
+                _pill(p, f"翻譯這個視窗：{short_title(info.title, 40)}", vis.left() + 12, vis.top() + 12, 11)
+        _pill(p, "點一下要翻譯的視窗　（Esc 或右鍵取消）", self.width() / 2, 40, 13, center=True)
+        p.end()
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        self.picker.click(e.button())
+
+    def keyPressEvent(self, e) -> None:  # noqa: N802
+        if e.key() == Qt.Key_Escape:
+            self.picker.finish()

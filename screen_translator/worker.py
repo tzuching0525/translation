@@ -7,6 +7,10 @@ always see the real screen) and compares a downscaled grey copy with:
 Patches whose underlying text changed are dropped at once, so stale
 translations never linger. Changed areas are translated once they stop moving
 (or after `settle_ms`), and only those areas are OCR'd.
+
+The target is either a fixed area of the screen or one window. A window is
+captured in its own coordinates wherever it is, so moving it does not count as
+a change; parts of it that are covered or off screen keep what was last seen there.
 """
 from __future__ import annotations
 
@@ -15,7 +19,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional, Union
 
 import cv2
 import numpy as np
@@ -30,6 +34,7 @@ from .overlay import OverlayItem
 from .pipeline import Pipeline
 from .render import Renderer
 from .translate import CachedTranslator, EchoTranslator, GoogleFreeTranslator, TranslationCache
+from .wintrack import WindowTarget, intersect, window_state
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +45,9 @@ CELL = 16            # change-detection cell, in downscaled pixels
 CELL_MIN_PX = 3      # changed pixels a cell needs (ignores blinking carets and noise)
 ROI_PAD = 24         # frame pixels added around changed cells
 FULL_FRAME_SHARE = 0.5
+WINDOW_STILL_S = 0.35  # a window must hold still this long before it is captured (moves, restore animation)
+
+Target = Union[Rect, WindowTarget]
 
 
 @dataclass
@@ -52,17 +60,19 @@ class LivePatch:
 
 
 class Worker(QObject):
-    items_changed = Signal(object)   # list[OverlayItem]
+    items_changed = Signal(object)   # (generation, list[OverlayItem])
     status_changed = Signal(str)
     notice = Signal(str)
 
-    def __init__(self, cfg: Config, area: Rect):
+    def __init__(self, cfg: Config, target: Target, gen: int = 0):
         super().__init__()
         self._cfg = cfg.copy()
-        self._area = area
+        self._target = target
+        self._area: Rect = target if not isinstance(target, WindowTarget) else (0, 0, 0, 0)
+        self._gen = gen
         self._lock = threading.Lock()
         self._wake = threading.Event()
-        self._pending: Optional[tuple[Config, Rect]] = None
+        self._pending: Optional[tuple[Config, Target, int]] = None
         self._want_enabled = False
         self._enabled = False
         self._stop = False
@@ -81,9 +91,10 @@ class Worker(QObject):
             self._want_enabled = on
         self._wake.set()
 
-    def reconfigure(self, cfg: Config, area: Rect) -> None:
+    def reconfigure(self, cfg: Config, target: Target, gen: int) -> None:
+        """New settings or capture target. Items are tagged with `gen` so stale ones can be ignored."""
         with self._lock:
-            self._pending = (cfg.copy(), area)
+            self._pending = (cfg.copy(), target, gen)
         self._wake.set()
 
     def clear_cache(self) -> None:
@@ -106,6 +117,10 @@ class Worker(QObject):
         self._forced_runs = 0
         self._hold_until = 0.0
         self._k = 1.0
+        self._last_frame: Optional[np.ndarray] = None
+        self._force: Optional[np.ndarray] = None   # cells to re-read even if they look unchanged
+        self._client: Optional[Rect] = None
+        self._still_since = 0.0
 
     def _run(self) -> None:
         try:
@@ -126,7 +141,7 @@ class Worker(QObject):
             self.status_changed.emit(f"初始化失敗：{e}")
             return
         threading.Thread(target=self._warm_up, daemon=True).start()
-        log.info("worker ready, area %s", self._area)
+        log.info("worker ready, target %s", self._target)
 
         while not self._stop:
             t0 = time.monotonic()
@@ -163,8 +178,9 @@ class Worker(QObject):
             want = self._want_enabled
             clear_cache, self._clear_cache = self._clear_cache, False
         reset = False
+        regen = False
         if pending is not None:
-            cfg, area = pending
+            cfg, target, gen = pending
             old = self._cfg
             if (cfg.min_score, cfg.ocr_threads) != (old.min_score, old.ocr_threads):
                 self._ocr = OcrEngine(min_score=cfg.min_score, threads=cfg.ocr_threads)
@@ -173,9 +189,13 @@ class Worker(QObject):
                 self._cfg = cfg
                 self._pipeline = self._make_pipeline(cfg)
                 reset = True
-            if area != self._area:
-                self._area = area
+            if target != self._target:
+                self._target = target
+                if not isinstance(target, WindowTarget):
+                    self._area = target
                 reset = True
+            regen = gen != self._gen
+            self._gen = gen
             self._cfg = cfg
         if clear_cache:
             self._cache.clear()
@@ -186,8 +206,10 @@ class Worker(QObject):
         if reset:
             had = bool(self._patches)
             self._reset()
-            if had:
-                self.items_changed.emit([])
+            if had or regen:
+                self._emit()
+        elif regen:
+            self._emit()  # the GUI cleared the overlay for the new generation: show what we have again
 
     # ------------------------------------------------------------ one tick
     def _small(self, frame: np.ndarray) -> np.ndarray:
@@ -197,13 +219,46 @@ class Worker(QObject):
         grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         return cv2.resize(grey, (max(1, w // s), max(1, h // s)), interpolation=cv2.INTER_AREA)
 
+    def _grab(self) -> Optional[tuple[np.ndarray, float]]:
+        t = self._target
+        if not isinstance(t, WindowTarget):
+            return self._grabber.grab(t)
+        st = window_state(t.hwnd)
+        now = time.monotonic()
+        if st is None or st.hidden:
+            self._client = None
+            return None  # closed (the GUI switches back) or minimized: keep the patches for later
+        if st.client != self._client:
+            self._client = st.client
+            self._still_since = now
+        if now - self._still_since < WINDOW_STILL_S:
+            return None  # moving, resizing or being restored: the screen may not show it in place yet
+        got = window_frame(self._grabber.grab, st.client, t.screens, st.covered, self._last_frame)
+        if got is None:
+            return None
+        self._area = st.client
+        self._last_frame = got[0]
+        return got
+
     def _tick(self) -> None:
-        frame, k = self._grabber.grab(self._area)
+        got = self._grab()
+        if got is None:
+            return
+        frame, k = got
         self._k = k
         small = self._small(frame)
         now = time.monotonic()
 
         if self._ref is None or self._ref.shape != small.shape:
+            if self._ref is not None or self._prev is None or self._prev.shape != small.shape:
+                # First frame, or the window is being resized: wait until the size holds for a tick.
+                if self._patches:
+                    self._patches = []
+                    self._emit()
+                self._ref = None
+                self._force = None
+                self._prev = small
+                return
             self._ref = np.zeros_like(small)
             self._prev = small
             self._process(frame, small, [None])
@@ -214,10 +269,18 @@ class Worker(QObject):
 
         kept = [p for p in self._patches if not self._patch_changed(p, small)]
         if len(kept) != len(self._patches):
+            kept_ids = {id(p) for p in kept}
+            for p in self._patches:
+                if id(p) not in kept_ids:
+                    # Re-read this spot once it settles, even if it goes back to how it was
+                    # (a tooltip or flash over the text would otherwise leave it untranslated).
+                    self._mark_force(p.text_rect)
             self._patches = kept
             self._emit()
 
         dirty = self._cells(cv2.absdiff(small, self._ref) > DIFF_T)
+        if self._force is not None and self._force.shape == dirty.shape:
+            dirty |= self._force
         if not dirty.any():
             self._pending_since = None
             self._forced_runs = 0
@@ -285,6 +348,17 @@ class Worker(QObject):
             return [None]
         return rects
 
+    def _cell_range(self, r: Rect) -> tuple[slice, slice]:
+        ys, xs = self._small_rect(r)
+        return (slice(ys.start // CELL, -(-ys.stop // CELL)), slice(xs.start // CELL, -(-xs.stop // CELL)))
+
+    def _mark_force(self, r: Rect) -> None:
+        h, w = self._prev.shape
+        shape = (-(-h // CELL), -(-w // CELL))
+        if self._force is None or self._force.shape != shape:
+            self._force = np.zeros(shape, bool)
+        self._force[self._cell_range(r)] = True
+
     def _small_rect(self, r: Rect, pad: int = 0) -> tuple[slice, slice]:
         s = self._s
         h, w = self._prev.shape
@@ -323,11 +397,13 @@ class Worker(QObject):
                 # Mark the area as done. After a failure it stays "changed" and is retried later.
                 ys, xs = self._small_rect(roi or (0, 0, W, H))
                 self._ref[ys, xs] = small[ys, xs]
+                if self._force is not None:
+                    self._force[self._cell_range(roi or (0, 0, W, H))] = False
 
         # The screen may have moved on while we were busy: only show what still matches.
-        if new:
-            fresh, _ = self._grabber.grab(self._area)
-            fresh_small = self._small(fresh)
+        fresh = self._grab() if new else None
+        if fresh is not None:
+            fresh_small = self._small(fresh[0])
             if fresh_small.shape == small.shape:
                 new = [p for p in new if not self._patch_changed(p, fresh_small)]
                 self._prev = fresh_small
@@ -361,8 +437,57 @@ class Worker(QObject):
     def _emit(self) -> None:
         ax, ay = self._area[0], self._area[1]
         k = self._k
-        items = [OverlayItem(ax + p.rect[0] / k, ay + p.rect[1] / k, p.image, k, p.key) for p in self._patches]
-        self.items_changed.emit(items)
+        items = [OverlayItem(ax + p.rect[0] / k, ay + p.rect[1] / k, p.image, k, p.key, ax, ay)
+                 for p in self._patches]
+        self.items_changed.emit((self._gen, items))
+
+
+def window_frame(grab: Callable[[Rect], tuple[np.ndarray, float]], client: Rect, screens, covered: list[Rect],
+                 last: Optional[np.ndarray]) -> Optional[tuple[np.ndarray, float]]:
+    """Capture a window's client area as a frame in the window's own coordinates.
+
+    Parts we can't see (off every screen, or under another window) keep what was last seen
+    there, so they don't count as changes and their translations come back when uncovered.
+    Returns None when nothing of the window is visible.
+    """
+    client = tuple(client)
+    vis = [r for r in (intersect(client, tuple(s)) for s in screens) if r] if screens else [client]
+    cov = [r for r in (intersect(client, tuple(c)) for c in covered) if r]
+    if not vis:
+        return None
+    cx, cy = client[0], client[1]
+    cw, ch = client[2] - cx, client[3] - cy
+
+    def local(r: Rect, f: float = 1.0) -> tuple[slice, slice]:
+        return (slice(round((r[1] - cy) * f), round((r[3] - cy) * f)),
+                slice(round((r[0] - cx) * f), round((r[2] - cx) * f)))
+
+    valid = None
+    if not (len(vis) == 1 and vis[0] == client and not cov):
+        valid = np.zeros((ch, cw), bool)           # in capture units
+        for r in vis:
+            valid[local(r)] = True
+        for r in cov:
+            valid[local(r)] = False
+        if not valid.any():
+            return None
+    box = (min(r[0] for r in vis), min(r[1] for r in vis), max(r[2] for r in vis), max(r[3] for r in vis))
+    shot, k = grab(box)
+    frame = np.zeros((round(ch * k), round(cw * k), 3), np.uint8)
+    sub = frame[local(box, k)]
+    hh, ww = min(sub.shape[0], shot.shape[0]), min(sub.shape[1], shot.shape[1])
+    sub[:hh, :ww] = shot[:hh, :ww]
+    if valid is None:
+        return frame, k
+    if valid.shape != frame.shape[:2]:
+        valid = cv2.resize(valid.astype(np.uint8), (frame.shape[1], frame.shape[0]),
+                           interpolation=cv2.INTER_NEAREST).astype(bool)
+    hidden = ~valid
+    if last is not None and last.shape == frame.shape:
+        frame[hidden] = last[hidden]
+    else:
+        frame[hidden] = 0
+    return frame, k
 
 
 def _touches_cut_edge(r: Rect, roi: Rect, W: int, H: int, tol: int = 3) -> bool:

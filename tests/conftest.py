@@ -16,9 +16,9 @@ def load_sample(name: str) -> np.ndarray:
 
 @pytest.fixture(scope="session")
 def qapp():
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication
 
-    return QGuiApplication.instance() or QGuiApplication([])
+    return QApplication.instance() or QApplication([])
 
 
 @pytest.fixture(scope="session")
