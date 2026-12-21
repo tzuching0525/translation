@@ -48,6 +48,14 @@ run.bat
 
 設定、翻譯快取與記錄檔在 `%APPDATA%\ScreenTranslator\`。
 
+### 離線測試模式
+
+```bat
+run_test.bat
+```
+
+不連線翻譯，而是把辨識到的原文加上〔〕畫回原位，用來檢查擦除、位置與樣式是否自然（不會送出任何文字給 Google）。也可以在 Google 暫時限制請求時使用。
+
 ## 翻譯引擎與費用
 
 使用 Google 翻譯的**免費網頁端點**（`translate.googleapis.com`，`client=gtx`）：

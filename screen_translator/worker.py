@@ -11,6 +11,7 @@ translations never linger. Changed areas are translated once they stop moving
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -28,7 +29,7 @@ from .ocr import OcrEngine
 from .overlay import OverlayItem
 from .pipeline import Pipeline
 from .render import Renderer
-from .translate import CachedTranslator, GoogleFreeTranslator, TranslationCache
+from .translate import CachedTranslator, EchoTranslator, GoogleFreeTranslator, TranslationCache
 
 log = logging.getLogger(__name__)
 
@@ -110,7 +111,12 @@ class Worker(QObject):
         try:
             self.status_changed.emit("正在載入 OCR 模型…")
             self._ocr = OcrEngine(min_score=self._cfg.min_score, threads=self._cfg.ocr_threads)
-            self._engine = GoogleFreeTranslator()
+            # SCREEN_TRANSLATOR_ENGINE=echo: offline test mode that redraws the original text
+            # in 〔〕 instead of translating it, to check erasing and layout without Google.
+            if os.environ.get("SCREEN_TRANSLATOR_ENGINE") == "echo":
+                self._engine = EchoTranslator()
+            else:
+                self._engine = GoogleFreeTranslator()
             self._cache = TranslationCache(app_dir() / "translations.sqlite3")
             self._translator = CachedTranslator(self._engine, self._cache)
             self._pipeline = self._make_pipeline(self._cfg)
@@ -340,7 +346,7 @@ class Worker(QObject):
                 f"翻譯中｜辨識 {timings.get('ocr', 0):.2f}s・翻譯 {timings.get('translate', 0):.2f}s")
         if error:
             log.warning("translation error: %s", error)
-            wait = max(5.0, self._engine.cooldown_remaining())
+            wait = max(5.0, getattr(self._engine, "cooldown_remaining", lambda: 0.0)())
             self._hold_until = time.monotonic() + wait
             throttled = "429" in error or "throttled" in error or "rate limited" in error
             reason = "Google 暫時限制了翻譯請求" if throttled else "翻譯服務連線失敗"
