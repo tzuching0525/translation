@@ -1,6 +1,7 @@
 """Group OCR lines into translation blocks and derive each block's text style."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -49,13 +50,22 @@ class _Item:
         return self.st.ink
 
 
+log = logging.getLogger(__name__)
 _POOL = ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 4) // 3)), thread_name_prefix="layout")
+
+
+def _analyze_safe(img_bgr: np.ndarray, line: OcrLine):
+    try:
+        return analyze_line(img_bgr, line)
+    except Exception:  # noqa: BLE001 - one odd line must not stop the rest of the screen
+        log.exception("could not analyse line %r at %s", line.text, line.rect)
+        return None
 
 
 def build_blocks(img_bgr: np.ndarray, lines: list[OcrLine]) -> list[TextBlock]:
     # Lines are analysed independently; OpenCV releases the GIL, so threads help.
-    styles = _POOL.map(lambda ln: analyze_line(img_bgr, ln), lines) if len(lines) > 3 else \
-        [analyze_line(img_bgr, ln) for ln in lines]
+    styles = _POOL.map(lambda ln: _analyze_safe(img_bgr, ln), lines) if len(lines) > 3 else \
+        [_analyze_safe(img_bgr, ln) for ln in lines]
     items = [_Item(ln, st) for ln, st in zip(lines, styles) if st is not None]
     groups = _group_horizontal([it for it in items if not it.line.vertical])
     groups += _group_vertical([it for it in items if it.line.vertical])

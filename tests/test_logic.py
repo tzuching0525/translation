@@ -118,3 +118,13 @@ def test_bold_rule():
     assert is_bold(1.61, 17.0, soft=True)        # semibold 16 px
     assert is_bold(2.41, 25.5, soft=True)        # semibold 24 px
     assert not is_bold(1.9, 25.5, soft=True)     # regular 24 px
+
+
+def test_background_estimate_with_no_plain_pixels():
+    """A box that is all strokes and edges (no plain background) once crashed the whole frame."""
+    from screen_translator.restore import _local_background
+
+    img = np.zeros((60, 80, 3), np.uint8)
+    img[:, ::2] = 255                         # 1-px stripes: every pixel is "light" or "dark" detail
+    bg = _local_background(img, (10, 10, 66, 43), 33)
+    assert bg.shape == (33, 56, 3)

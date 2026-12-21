@@ -64,7 +64,8 @@ def _local_background(img_bgr: np.ndarray, rect: Rect, thickness: int) -> np.nda
     x0, y0, x1, y1 = rect
     inner = (slice(y0 - cy0, y1 - cy0), slice(x0 - cx0, x1 - cx0))
     plain = ~(light | dark)
-    ref = np.median(region[inner][plain[inner]], axis=0) if plain[inner].any() else np.median(region[inner], axis=0)
+    ref = (np.median(region[inner][plain[inner]], axis=0) if plain[inner].any()
+           else np.median(region[inner].reshape(-1, 3), axis=0))
     distinct = np.abs(r16 - ref.astype(np.int16)).max(axis=2) > 20
     hole = cv2.dilate(((light | dark) & distinct).astype(np.uint8), _K3)
     # The background is smooth, so inpaint at reduced resolution: much faster, same result.
