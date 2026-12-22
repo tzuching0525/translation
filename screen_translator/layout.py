@@ -175,6 +175,13 @@ def _can_follow(blk: list[_Item], a: _Item, b: _Item) -> bool:
         return False  # e.g. "HP 120/150" above a Japanese quest line
     if _LIST_MARKER.match(b.line.text):
         return False  # a new list item
+    em = (a.em + b.em) / 2
+    dc = abs((a.ink[0] + a.ink[2]) - (b.ink[0] + b.ink[2])) / 2
+    centred = dc <= 0.5 * em and dc < abs(a.ink[0] - b.ink[0]) and dc < abs(a.ink[2] - b.ink[2])
+    if pitch <= 1.4 * em and centred:
+        # Centred and tightly stacked: lettering in a speech bubble or a caption, broken
+        # to fit its shape, not after each item. (Menus and lists are spaced further apart.)
+        return True
     if not (is_cjk_text(a.line.text) or is_cjk_text(b.line.text)) and _separate_items(a.line.text, b.line.text):
         return False
     wa = a.ink[2] - a.ink[0]
@@ -315,14 +322,10 @@ def _inside_symmetric_container(img_bgr: np.ndarray, it: _Item, em: float) -> bo
     """A single line with equal free space on both sides up to an edge (a button, a tab, a title bar)."""
     H, W = img_bgr.shape[:2]
     x0, y0, x1, y1 = it.ink
-    cy = (y0 + y1) // 2
-    if not 0 <= cy < H:
-        return False
-    row = img_bgr[cy].astype(np.int16)
     bg = np.array(it.st.bg[::-1], np.int16)
     limit = int(5 * em)
 
-    def scan(start: int, step: int):
+    def scan(row: np.ndarray, start: int, step: int):
         x, n = start, 0
         while 0 <= x < W and n < limit:
             if np.abs(row[x] - bg).max() > 30:
@@ -331,8 +334,16 @@ def _inside_symmetric_container(img_bgr: np.ndarray, it: _Item, em: float) -> bo
             n += 1
         return None
 
-    left = scan(x0 - 2, -1)
-    right = scan(x1 + 1, 1)
-    if left is None or right is None or left + right < 4:
-        return False
-    return abs(left - right) <= max(3.0, 0.2 * (left + right))
+    # Rows across the line vote. A speech bubble's tail or a bridge to the next bubble leaves
+    # some rows open on one side; those have no say.
+    votes = []
+    for f in (0.1, 0.3, 0.5, 0.7, 0.9):
+        y = int(y0 + f * (y1 - y0))
+        if not 0 <= y < H:
+            continue
+        row = img_bgr[y].astype(np.int16)
+        left, right = scan(row, x0 - 2, -1), scan(row, x1 + 1, 1)
+        if left is None or right is None or left + right < 4:
+            continue
+        votes.append(abs(left - right) <= max(3.0, 0.2 * (left + right)))
+    return bool(votes) and 2 * sum(votes) > len(votes)

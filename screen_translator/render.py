@@ -133,33 +133,61 @@ class Renderer:
         width = (x1 - x0) - 2 if st.align == "center" else (x1 - ix0)
         avail_h = (y1 - y0) if n_orig == 1 else (iy1 - iy0) + 0.6 * st.font_px
         start = st.font_px * (0.95 if self.cjk else 1.0)
-        floor = max(self.min_px, 0.55 * start)
+        hard = min(start, max(6.0, 0.35 * start))  # smallest size; the text stays inside its box
+        text = b.translation or ""
         if n_orig == 1 and b.room is not None:
-            # A label whose translation is longer: use free space to the right before shrinking.
-            need = QFontMetricsF(self._font(start, st.bold)).horizontalAdvance(b.translation or "") + 1
-            if need > width:
-                width = max(width, min(need, b.room[2] - ix0))
+            # A label whose translation is much longer: rather than shrinking it a lot, let it
+            # run into the free space to its right. A little longer just gets a bit smaller,
+            # so it stays where the original was.
+            need = QFontMetricsF(self._font(start, st.bold)).horizontalAdvance(text) + 1
+            if 0.8 * need > width:
+                free = (b.room[2] - b.room[0] - 2) if st.align == "center" else (b.room[2] - ix0)
+                width = max(width, min(need, free))
         px = start
         while True:
             font = self._font(px, st.bold)
             fm = QFontMetricsF(font)
-            lines = self._wrap(b.translation or "", fm, width)
+            lines = self._wrap(text, fm, width)
             scale = px / start
             lh = st.pitch * scale if st.pitch > 0 else px * 1.25
             lh = max(lh, px * 1.15)
             # No more lines than the original always fits. Otherwise compare glyph extents
             # (not the font's line box, which is ~1.3 em and taller than an OCR box).
             total = px + (len(lines) - 1) * lh
-            if len(lines) <= max(1, n_orig) or total <= avail_h + 1 or px <= floor:
-                return font, fm, self._avoid_orphan(b.translation or "", fm, width, lines), lh
-            px = max(floor, px * 0.92)
+            widest = max(fm.horizontalAdvance(ln) for ln in lines)  # a long word cannot wrap
+            if ((len(lines) <= max(1, n_orig) or total <= avail_h + 1) and widest <= width + 1) or px <= hard:
+                break
+            px = max(hard, px * 0.92)
+        if st.align == "center" and len(lines) < n_orig:
+            lines = self._balance(text, fm, width, lines, b)
+        return font, fm, self._avoid_orphan(text, fm, width, lines), lh
+
+    def _balance(self, text: str, fm: QFontMetricsF, width: float, lines: list[str], b: TextBlock) -> list[str]:
+        """Centred lettering (a speech bubble, a caption) that now needs fewer lines: wrap it to
+        lines about as wide as the original ones, so the block keeps the original's shape."""
+        widths = [s.ink[2] - s.ink[0] for s in b.styles]
+        avg = sum(widths) / len(widths)
+        want = min(len(b.lines), max(len(lines), round(fm.horizontalAdvance(text) / max(1.0, avg))))
+        if want <= len(lines):
+            return lines
+        lo, hi, best = 0.3 * width, width, lines
+        for _ in range(12):
+            mid = (lo + hi) / 2
+            trial = self._wrap(text, fm, mid)
+            if len(trial) <= want:
+                best, hi = trial, mid
+            else:
+                lo = mid
+        return best
 
     def _avoid_orphan(self, text: str, fm: QFontMetricsF, width: float, lines: list[str]) -> list[str]:
-        """If the last line is a stub (e.g. one character and a full stop), narrow the measure
-        until the lines even out, keeping the same number of lines."""
+        """Even out the lines, keeping their number: narrow the measure as far as it goes.
+
+        Two or three lines always (a short text reads better balanced: "這場魔藥 / 比賽！",
+        not "這場魔藥比 / 賽！"); longer paragraphs only if the last line is a stub."""
         if len(lines) < 2:
             return lines
-        if fm.horizontalAdvance(lines[-1]) >= 0.35 * fm.horizontalAdvance(lines[0]):
+        if len(lines) > 3 and fm.horizontalAdvance(lines[-1]) >= 0.35 * fm.horizontalAdvance(lines[0]):
             return lines
         lo, hi, best = width * 0.5, width, lines
         for _ in range(10):
@@ -222,9 +250,9 @@ class Renderer:
         ix0, iy0, ix1, iy1 = b.ink
         text = b.translation or ""
         start = st.font_px * 0.95
-        floor = max(self.min_px, 0.5 * start)
+        hard = min(start, max(6.0, 0.35 * start))  # smallest size; the text stays inside its box
         avail_w = x1 - x0
-        avail_h = max(iy1 - iy0, y1 - y0)
+        avail_h = max(iy1, y1) - iy0  # the columns start at the top of the original ink
         px = start
         while True:
             cell = px * 1.04
@@ -232,15 +260,17 @@ class Renderer:
             cols = self._columns(text, per_col)
             pitch = (st.pitch * px / start) if st.pitch > 0 else px * 1.3
             need_w = (len(cols) - 1) * pitch + px
-            if need_w <= avail_w * 1.05 or px <= floor:
+            if need_w <= avail_w * 1.05 or px <= hard:
                 break
-            px = max(floor, px * 0.92)
+            px = max(hard, px * 0.92)
         font = self._font(px, st.bold)
         fm = QFontMetricsF(font)
         p.setFont(font)
         # Keep the column group centred where the original columns were.
         group_w = (len(cols) - 1) * pitch
         right_cx = (ix0 + ix1) / 2 + group_w / 2
+        # ...but never outside the original box.
+        right_cx = max(min(right_cx, max(x1, ix1) - px / 2), min(x0, ix0) + group_w + px / 2)
         top = iy0
         longest = max((len(c) for c in cols), default=0)
         b.drawn = self._grow_for_effects(

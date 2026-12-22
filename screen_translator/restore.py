@@ -108,6 +108,13 @@ def analyze_line(img_bgr: np.ndarray, line: OcrLine) -> Optional[LineStyle]:
     keep[np.unique(cc[core])] = True
     keep[0] = False
     mask = keep[cc]
+    lx0, ly0, lx1, ly1 = line.rect
+    clutter = _clutter(mask, line.vertical, (lx0 - x0, ly0 - y0, lx1 - x0, ly1 - y0))
+    if clutter.any():
+        mask, core = mask & ~clutter, core & ~clutter
+    own = _own_rows(core, mask, line.vertical, (ly0 - y0, ly1 - y0) if not line.vertical else (lx0 - x0, lx1 - x0))
+    if own is not None:
+        mask, core = _limit_rows(mask, own, line.vertical), _limit_rows(core, own, line.vertical)
     if core.sum() < 6:
         return None
 
@@ -194,6 +201,81 @@ def analyze_line(img_bgr: np.ndarray, line: OcrLine) -> Optional[LineStyle]:
         bg_flat=bg_flat,
         stroke_soft=soft,
     )
+
+
+def _clutter(mask: np.ndarray, vertical: bool, box: Rect) -> np.ndarray:
+    """Shapes in the crop that are not glyphs of this line.
+
+    The crop has a margin around the OCR box (box, in crop coordinates), so a glyph never
+    reaches the crop edge with most of itself outside the box, nor spans the crop from top
+    to bottom (left to right for vertical text). What does is a speech bubble's outline,
+    the artwork around a bubble, or a panel border passing by.
+    """
+    n, cc, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    h, w = mask.shape
+    left, top = stats[:, cv2.CC_STAT_LEFT], stats[:, cv2.CC_STAT_TOP]
+    right, bottom = left + stats[:, cv2.CC_STAT_WIDTH], top + stats[:, cv2.CC_STAT_HEIGHT]
+    if vertical:
+        crossing = (left == 0) & (right == w)
+    else:
+        crossing = (top == 0) & (bottom == h)
+    touching = (left == 0) | (top == 0) | (right == w) | (bottom == h)
+    bx0, by0, bx1, by1 = (max(0, v) for v in box)
+    inside = np.bincount(cc[by0:by1, bx0:bx1].ravel(), minlength=n)
+    hit = crossing | (touching & (inside < 0.5 * stats[:, cv2.CC_STAT_AREA]))
+    hit[0] = False
+    return hit[cc]
+
+
+def _own_rows(core: np.ndarray, mask: np.ndarray, vertical: bool, box: tuple[int, int]) -> Optional[tuple[int, int]]:
+    """The rows (columns, for vertical text) of the crop that hold this line's own glyphs.
+
+    With tight line spacing the OCR box is taller than the text and overlaps the lines
+    above and below; a speech bubble's outline can cut through it too. Those show up as
+    separate runs of strong ink rows, set apart by a gap. Keep the run with the most ink
+    inside the OCR box (box = its rows in crop coordinates), plus runs hugging it (accents,
+    dots, an underline: closer than a fifth of the glyph height). A run that is further
+    away, or that runs (through faint ink, in `mask`) into the crop edge, belongs to
+    another line. None when there is nothing to cut.
+    """
+    prof = (core.T if vertical else core).sum(axis=1)
+    faint = (mask.T if vertical else mask).sum(axis=1) > 0
+    on = np.r_[0, (prof > 0).astype(np.int8), 0]
+    edges = np.flatnonzero(np.diff(on))
+    runs = list(zip(edges[::2], edges[1::2]))  # [start, end)
+    if len(runs) < 2:
+        return None
+    b0, b1 = max(0, box[0]), min(len(prof), box[1])
+    inside = [prof[max(s, b0):min(e, b1)].sum() for s, e in runs]
+    main = int(np.argmax(inside))
+    lo, hi = runs[main]
+    near = 0.2 * (hi - lo) + 1
+    n = len(prof)
+    cut = False
+    for i, (s, e) in enumerate(runs):
+        if i == main:
+            continue
+        gap = s - runs[main][1] if s >= runs[main][1] else runs[main][0] - e
+        while s > 0 and faint[s - 1]:
+            s -= 1
+        while e < n and faint[e]:
+            e += 1
+        if s == 0 or e == n or gap > near:
+            cut = True  # sticks out of the crop, or stands apart: another line's
+        else:
+            lo, hi = min(lo, s), max(hi, e)
+    return (int(lo), int(hi)) if cut else None
+
+
+def _limit_rows(m: np.ndarray, rows: tuple[int, int], vertical: bool) -> np.ndarray:
+    """m with everything outside rows [lo, hi) (columns if vertical) cleared, keeping a 1 px fringe."""
+    lo, hi = max(0, rows[0] - 1), rows[1] + 1
+    out = np.zeros_like(m)
+    if vertical:
+        out[:, lo:hi] = m[:, lo:hi]
+    else:
+        out[lo:hi] = m[lo:hi]
+    return out
 
 
 def _soft_stroke(crop: np.ndarray, bg: np.ndarray, fg_bgr: np.ndarray, mask: np.ndarray) -> Optional[float]:
