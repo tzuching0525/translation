@@ -28,7 +28,7 @@
 
 ## 安裝（Windows）
 
-需要 Python 3.10 以上（開發時使用 3.14）。
+需要 64 位元的 Python 3.10～3.14，建議到 [python.org](https://www.python.org/downloads/) 安裝 **3.14**（開發時使用的版本）。更新的 Python（例如 3.15）目前還不行：OCR 用的 onnxruntime 還沒有提供那些版本的套件。電腦裡同時裝了好幾個版本也沒關係，`setup.bat` 會自動挑支援的版本；如果之前用不支援的版本建過環境，它會自動重建。
 
 ```bat
 setup.bat
