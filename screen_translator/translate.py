@@ -9,7 +9,7 @@ import logging
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 log = logging.getLogger(__name__)
 
@@ -26,10 +26,15 @@ class PartialTranslation(TranslateError):
         self.results = results
 
 
+# on_ready(indices, results): some of the texts are translated (indices into the request).
+OnReady = Callable[[list[int], list[str]], None]
+
+
 class Translator:
     name = "base"
 
-    def translate_batch(self, texts: list[str], source: str, target: str) -> list[str]:
+    def translate_batch(self, texts: list[str], source: str, target: str,
+                        on_ready: Optional[OnReady] = None) -> list[str]:
         raise NotImplementedError
 
 
@@ -38,8 +43,12 @@ class EchoTranslator(Translator):
 
     name = "echo"
 
-    def translate_batch(self, texts: list[str], source: str, target: str) -> list[str]:
-        return [f"〔{t}〕" for t in texts]
+    def translate_batch(self, texts: list[str], source: str, target: str,
+                        on_ready: Optional[OnReady] = None) -> list[str]:
+        res = [f"〔{t}〕" for t in texts]
+        if on_ready:
+            on_ready(list(range(len(texts))), res)
+        return res
 
 
 class TranslationCache:
@@ -93,8 +102,12 @@ class CachedTranslator:
         self.cache = cache
         self.last_error: Optional[str] = None
 
-    def translate(self, items: list[tuple[str, str]], target: str) -> list[Optional[str]]:
-        """items: (text, source_lang). Returns translations, None where the engine failed."""
+    def translate(self, items: list[tuple[str, str]], target: str,
+                  on_ready: Optional[Callable[[list[int], list[Optional[str]]], None]] = None) -> list[Optional[str]]:
+        """items: (text, source_lang). Returns translations, None where the engine failed.
+
+        on_ready(indices, results) hears about items as they are done: cached ones at once.
+        """
         out: list[Optional[str]] = [None] * len(items)
         misses: dict[str, list[int]] = {}
         for i, (text, src) in enumerate(items):
@@ -103,11 +116,26 @@ class CachedTranslator:
                 out[i] = hit
             else:
                 misses.setdefault(src, []).append(i)
+        if on_ready:
+            hits = [i for i, v in enumerate(out) if v is not None]
+            if hits:
+                on_ready(hits, [out[i] for i in hits])
         self.last_error = None
         for src, ids in misses.items():
             texts = list(dict.fromkeys(items[i][0] for i in ids))
+            users: dict[str, list[int]] = {}
+            for i in ids:
+                users.setdefault(items[i][0], []).append(i)
+
+            def ready(idx: list[int], res: list[str], texts=texts, users=users) -> None:
+                if on_ready is None:
+                    return
+                done = [(i, r) for j, r in zip(idx, res) if r for i in users[texts[j]]]
+                if done:
+                    on_ready([i for i, _ in done], [r for _, r in done])
+
             try:
-                res = self.engine.translate_batch(texts, src, target)
+                res = self.engine.translate_batch(texts, src, target, on_ready=ready)
             except PartialTranslation as e:
                 self.last_error = str(e)
                 log.warning("translation partly failed: %s", e)

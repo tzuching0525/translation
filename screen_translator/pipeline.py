@@ -5,7 +5,7 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 import cv2
 import numpy as np
@@ -19,6 +19,8 @@ from .textutil import should_translate
 from .translate import CachedTranslator
 
 log = logging.getLogger(__name__)
+
+PARTIAL_EVERY_S = 0.15  # while a screen is being translated, show what is done this often at most
 
 
 @dataclass
@@ -45,7 +47,13 @@ class Pipeline:
             return self.source
         return lang if lang in ("en", "ja", "ko", "zh") else "auto"
 
-    def run(self, frame_bgr: np.ndarray, roi: Optional[Rect] = None, keep_composite: bool = False) -> PipelineResult:
+    def run(self, frame_bgr: np.ndarray, roi: Optional[Rect] = None, keep_composite: bool = False,
+            on_partial: Optional[Callable[[list[Patch]], None]] = None) -> PipelineResult:
+        """OCR, translate and redraw a frame (or the roi of it).
+
+        on_partial(patches) is called with the blocks translated so far while the rest are
+        still being translated, so they can be shown at once. The result has all of them.
+        """
         t = {"start": time.perf_counter()}
         lines = self.ocr.recognize(frame_bgr, roi)
         t["ocr"] = time.perf_counter()
@@ -57,11 +65,40 @@ class Pipeline:
         han_as_ja = n_ja > 0 and n_ja >= 0.3 * (n_ja + n_zh)
         todo = [b for b in blocks if should_translate(b.text, b.lang, self.source, self.target, han_as_ja)]
         items = [(b.text, self._engine_source("ja" if (b.lang == "zh" and han_as_ja) else b.lang)) for b in todo]
-        results = self.translator.translate(items, self.target) if items else []
+        text_mask: list[np.ndarray] = []   # every glyph on screen, built once when first needed
+
+        def render(shown: list[TextBlock]) -> tuple[list[Patch], np.ndarray]:
+            if not text_mask:
+                text_mask.append(build_text_mask(frame_bgr.shape[:2], [s for b in blocks for s in b.styles]))
+            return self._render(frame_bgr, shown, blocks, text_mask[0])
+
+        ready: dict[int, str] = {}
+        seen: set[int] = set()
+        last_partial = [0.0]
+
+        def on_ready(idx: list[int], res: list[Optional[str]]) -> None:
+            seen.update(idx)
+            for i, tr in zip(idx, res):
+                if tr and _norm(tr) != _norm(todo[i].text):
+                    ready[i] = tr
+            now = time.perf_counter()
+            # When the last ones are in, the full result follows at once: no preview needed.
+            # Otherwise show what is ready, a few times a second.
+            if len(seen) >= len(todo) or now - last_partial[0] < PARTIAL_EVERY_S or not ready:
+                return
+            last_partial[0] = now
+            shown = []
+            for i, tr in sorted(ready.items()):
+                todo[i].translation = tr
+                shown.append(todo[i])
+            on_partial(render(shown)[0])
+
+        results = self.translator.translate(items, self.target, on_ready if on_partial else None) if items else []
         t["translate"] = time.perf_counter()
 
         shown: list[TextBlock] = []
         for b, tr in zip(todo, results):
+            b.translation = None
             if tr and _norm(tr) != _norm(b.text):
                 b.translation = tr
                 shown.append(b)
@@ -69,21 +106,7 @@ class Pipeline:
         patches: list[Patch] = []
         composite = None
         if shown or keep_composite:
-            H, W = frame_bgr.shape[:2]
-            for b in shown:
-                b.room = _free_room(b, blocks, frame_bgr)
-            all_text = build_text_mask(frame_bgr.shape[:2], [s for b in blocks for s in b.styles])
-            restored = erase_blocks(frame_bgr, shown, all_text)
-            composite = self.renderer.draw(restored, shown)
-            for b in shown:
-                region = block_region(b, (W, H))
-                if b.drawn is not None:
-                    region = rect_union(region, b.drawn)
-                x0, y0, x1, y1 = region
-                rgba = cv2.cvtColor(composite[y0:y1, x0:x1], cv2.COLOR_BGR2RGBA)
-                key = hashlib.md5(f"{x0},{y0},{x1},{y1}|{b.text}|{b.translation}".encode()).hexdigest()
-                patches.append(Patch(rect=(x0, y0, x1, y1), rgba=rgba, source=b.text,
-                                     translation=b.translation or "", key=key, text_rect=b.rect))
+            patches, composite = render(shown)
         t["render"] = time.perf_counter()
 
         timings = {
@@ -96,6 +119,26 @@ class Pipeline:
         return PipelineResult(blocks=blocks, patches=patches, roi=roi,
                               composite=composite if keep_composite else None,
                               timings=timings, error=self.translator.last_error if items else None)
+
+    def _render(self, frame_bgr: np.ndarray, shown: list[TextBlock], blocks: list[TextBlock],
+                all_text: np.ndarray) -> tuple[list[Patch], np.ndarray]:
+        """Erase the shown blocks, draw their translations and cut out one patch per block."""
+        H, W = frame_bgr.shape[:2]
+        for b in shown:
+            b.room = _free_room(b, blocks, frame_bgr)
+        restored = erase_blocks(frame_bgr, shown, all_text)
+        composite = self.renderer.draw(restored, shown)
+        patches: list[Patch] = []
+        for b in shown:
+            region = block_region(b, (W, H))
+            if b.drawn is not None:
+                region = rect_union(region, b.drawn)
+            x0, y0, x1, y1 = region
+            rgba = cv2.cvtColor(composite[y0:y1, x0:x1], cv2.COLOR_BGR2RGBA)
+            key = hashlib.md5(f"{x0},{y0},{x1},{y1}|{b.text}|{b.translation}".encode()).hexdigest()
+            patches.append(Patch(rect=(x0, y0, x1, y1), rgba=rgba, source=b.text,
+                                 translation=b.translation or "", key=key, text_rect=b.rect))
+        return patches, composite
 
 
 def _norm(s: str) -> str:

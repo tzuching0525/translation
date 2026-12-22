@@ -106,8 +106,43 @@ def test_offline_translation_real_model():
         assert re.search(r"[\u4e00-\u9fff]", text), text
         assert not re.search(r"[\u3040-\u30ff]", text), text          # no kana left
     assert "设" not in zh[0] and "桥" not in ja[0]                     # Traditional, not Simplified
-    en = tr.translate_batch(["設定"], "zh", "en")
-    assert re.search(r"[A-Za-z]", en[0])
+    en = tr.translate_batch(["我們得快點，橋快要塌了。"], "zh", "en")
+    assert re.search(r"[A-Za-z]{3}", en[0])
+
+
+def test_unsure_short_text_keeps_the_original():
+    # Alone, a name or an exclamation makes NLLB invent a sentence ("KOMONA!" -> "現在我們要做些
+    # 什麼？"). Such low-scoring outputs are dropped: the original stays on screen.
+    pytest.importorskip("ctranslate2")
+    from screen_translator.offline import OfflineTranslator
+
+    tr = OfflineTranslator(_installed_model())
+    assert tr.translate_batch(["KOMONA!"], "en", "zh-TW") == ["KOMONA!"]
+    out = tr.translate_batch(["Where am I?", "Oh shoot, I fell asleep with the window open, again..."], "en", "zh-TW")
+    assert "哪" in out[0]
+    assert not out[1].startswith(("，", ",")), out[1]
+
+
+def test_glossary_spoken_lines():
+    from screen_translator import glossary
+
+    conv = lambda t, profile: t   # noqa: E731
+    look = lambda t, src="ja": glossary.lookup(t, src, "zh-TW", conv)   # noqa: E731
+    assert look("ええっ？!!") == "咦咦？！！"
+    assert look("あれ、しまった") == "咦，糟了"
+    assert look("…でも？") == "…可是？"
+    assert look("待って！") == "等等！"
+    assert look("Fan-tas-tic!", "en") == "太棒了！"
+    assert look("W-wait...", "en") == "等等…"
+    assert look("Oh no! Wait!", "en") == "糟了！等等！"
+    # A line of speech takes the spoken sense, a bare label the interface one.
+    assert look("No!", "en") == "不！" and look("No", "en") == "否"
+    assert look("Help!", "en") == "救命！" and look("Help", "en") == "說明"
+    assert look("Need help?", "en") == "需要協助嗎？"
+    # Only lines made entirely of known phrases.
+    assert look("本当に行くの?") is None
+    assert look("Wait for me!", "en") is None
+    assert look("待って", "en") is None and look("Wait!", "ja") is None
 
 
 def test_glossary_only_exact_labels():

@@ -426,25 +426,53 @@ class Worker(QObject):
         return float((d > INVALID_T).mean()) > INVALID_FRAC or float(d.mean()) > 10
 
     # ------------------------------------------------------------ translate an area
+    def _live(self, patches: list, roi: Optional[Rect], small: np.ndarray, W: int, H: int,
+              suffix: str = "") -> list[LivePatch]:
+        out = []
+        for p in patches:
+            tr = p.text_rect or p.rect
+            if roi is not None and _touches_cut_edge(tr, roi, W, H):
+                continue  # a line cut by the area edge: it will be read whole later
+            ys, xs = self._small_rect(tr, 1)
+            h, w = p.rgba.shape[:2]
+            img = QImage(p.rgba.data, w, h, 4 * w, QImage.Format_RGBA8888).convertToFormat(
+                QImage.Format_ARGB32_Premultiplied)
+            out.append(LivePatch(p.rect, tr, img, small[ys, xs].copy(), p.key + suffix))
+        return out
+
+    def _still_valid(self, patches: list[LivePatch], small: np.ndarray) -> list[LivePatch]:
+        """The patches whose text is still on screen as it was when it was read."""
+        fresh = self._grab() if patches else None
+        if fresh is None:
+            return patches
+        fresh_small = self._small(fresh[0])
+        if fresh_small.shape != small.shape:
+            return patches
+        self._prev = fresh_small
+        return [p for p in patches if not self._patch_changed(p, fresh_small)]
+
     def _process(self, frame: np.ndarray, small: np.ndarray, rois: list[Optional[Rect]]) -> None:
         H, W = frame.shape[:2]
         new: list[LivePatch] = []
         timings: dict[str, float] = {}
         error = None
+        before = list(self._patches)
         for roi in rois:
-            res = self._pipeline.run(frame, roi)
+            def partial(patches, roi=roi) -> None:
+                # Show the blocks translated so far; earlier translations stay until replaced.
+                # (Keys differ from the final patches', so those replace these.)
+                live = self._still_valid(self._live(patches, roi, small, W, H, ":partial"), small)
+                if not live:
+                    return
+                shown = live + new
+                self._patches = [p for p in before if not any(rect_intersects(p.rect, q.rect) for q in shown)] + shown
+                self._emit()
+
+            res = self._pipeline.run(frame, roi, on_partial=partial)
             for k_, v in res.timings.items():
                 timings[k_] = timings.get(k_, 0.0) + v
             error = error or res.error
-            for p in res.patches:
-                tr = p.text_rect or p.rect
-                if roi is not None and _touches_cut_edge(tr, roi, W, H):
-                    continue  # a line cut by the area edge: it will be read whole later
-                ys, xs = self._small_rect(tr, 1)
-                h, w = p.rgba.shape[:2]
-                img = QImage(p.rgba.data, w, h, 4 * w, QImage.Format_RGBA8888).convertToFormat(
-                    QImage.Format_ARGB32_Premultiplied)
-                new.append(LivePatch(p.rect, tr, img, small[ys, xs].copy(), p.key))
+            new += self._live(res.patches, roi, small, W, H)
             if res.error is None:
                 # Mark the area as done. After a failure it stays "changed" and is retried later.
                 ys, xs = self._small_rect(roi or (0, 0, W, H))
@@ -453,18 +481,12 @@ class Worker(QObject):
                     self._force[self._cell_range(roi or (0, 0, W, H))] = False
 
         # The screen may have moved on while we were busy: only show what still matches.
-        fresh = self._grab() if new else None
-        if fresh is not None:
-            fresh_small = self._small(fresh[0])
-            if fresh_small.shape == small.shape:
-                new = [p for p in new if not self._patch_changed(p, fresh_small)]
-                self._prev = fresh_small
+        new = self._still_valid(new, small)
 
         if None in rois:
             self._patches = new
         else:
-            self._patches = [p for p in self._patches
-                             if not any(rect_intersects(p.rect, r) for r in rois)] + new
+            self._patches = [p for p in before if not any(rect_intersects(p.rect, r) for r in rois)] + new
         self._emit()
 
         if timings:

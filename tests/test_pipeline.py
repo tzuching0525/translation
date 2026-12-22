@@ -92,6 +92,36 @@ def test_full_pipeline_offline(ocr, qapp):
     assert np.array_equal(res.composite[~covered], img[~covered])
 
 
+def test_partial_results_are_shown_early(ocr, qapp):
+    """Blocks whose translation is done are handed out while the others are still running."""
+    import time
+
+    from screen_translator.pipeline import Pipeline
+    from screen_translator.render import Renderer
+    from screen_translator.translate import CachedTranslator, TranslationCache, Translator
+
+    class Slow(Translator):
+        name = "slow"
+
+        def translate_batch(self, texts, source, target, on_ready=None):
+            res = [f"〔{t}〕" for t in texts]
+            half = max(1, len(texts) // 2)
+            on_ready(list(range(half)), res[:half])
+            time.sleep(0.3)
+            on_ready(list(range(half, len(texts))), res[half:])
+            return res
+
+    img = load_sample("web_en.png")
+    pipe = Pipeline(ocr, CachedTranslator(Slow(), TranslationCache(None)), Renderer("zh-TW"), "auto", "zh-TW")
+    seen = []
+    res = pipe.run(img, on_partial=lambda patches: seen.append(patches))
+    assert len(seen) == 1                                       # one preview, then the full result
+    assert 0 < len(seen[0]) < len(res.patches)
+    final = {p.source: p for p in res.patches}
+    for p in seen[0]:
+        assert p.source in final and p.translation == final[p.source].translation
+
+
 def test_dense_page_structure(ocr):
     """Documentation page: weights, list items, links, code, consistent menu sizes."""
     from screen_translator.textutil import should_translate
