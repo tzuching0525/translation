@@ -23,4 +23,18 @@ python -I push_kaggle.py WORK screen-translator-teacher-phase0b screen-translato
 kaggle kernels push -p WORK/kaggle/screen-translator-teacher-phase0b --accelerator NvidiaTeslaT4 -t 14400
 ```
 
+結果：Qwen4-35B-A3B 品質最好（尤其是日文漫畫），但在 T4 上很慢；一次送多句後約每 GPU 小時 2 萬句。Qwen3-30B-A3B 快 3 倍，但日文錯誤較多。老師選 Qwen4。
+
+## Phase 1：產生訓練資料
+
+| 檔案 | 做什麼 |
+| --- | --- |
+| `build_sources.py WORK` | 從 Tatoeba 挑原文（全部日文、抽樣英文，排除 Phase 0 的評估句），寫成 `tatoeba.jsonl` 並準備私人 Kaggle 資料集 |
+| `kaggle_common.py` | Kaggle 工作共用的部分：llama-server、下載模型、呼叫模型 |
+| `kaggle_data.py` | Kaggle 工作：`generate` 用 Qwen3 生成漫畫、遊戲、介面風格的日文和英文原文；`translate` 用 Qwen4 一次翻多句（JSON 進、JSON 出），時間到自動停下並記下下次從哪裡接續 |
+| `push_data_job.py WORK SLUG MODE ...` | 組出工作腳本和設定，印出要執行的 `kaggle kernels push` 指令 |
+| `collect_pairs.py WORK 輸出資料夾 ...` | 合併各次翻譯結果、濾掉壞譯文（漏翻、夾英文或假名、長度異常、多說明）、把簡體字轉成台灣繁體，寫出 `train.jsonl` |
+
+原文只用授權清楚的來源：Tatoeba（CC BY 2.0 FR）和 Qwen3 生成的句子（Apache-2.0）。
+
 Kaggle 的 API 金鑰放在 `~/.kaggle/access_token`，不要放進這個資料夾，也不要貼到任何地方。
