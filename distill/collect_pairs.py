@@ -76,6 +76,13 @@ def to_traditional(zh):
     return "".join(out)
 
 
+def fix_variants(zh):
+    """Fix the teacher's own over-Traditional slips: 瞭 for the particle 了 (胖瞭很多), 隻 for 只
+    (隻是, 隻有; 那隻是 stays)."""
+    zh = re.sub(r"(?<!明)瞭(?![解望然若])", "了", zh)
+    return re.sub(r"(?<![一二兩三四五六七八九十幾每那這哪某半單整])隻(?=[是有會要能好])", "只", zh)
+
+
 def check(src, text, zh):
     """Return the reason to drop the pair, or None."""
     if not zh or not zh.strip():
@@ -98,6 +105,8 @@ def check(src, text, zh):
         return "untranslated"
     if "\n" in zh and "\n" not in text:
         return "extra lines"
+    if re.search(r"瞭瞭|了了了", zh):
+        return "repeat"
     return None
 
 
@@ -119,7 +128,7 @@ for r in pairs.values():
         reasons[(r["src"], why)] += 1
         rejected.append({"id": r["id"], "src": r["src"], "text": r["text"], "zh": zh, "why": why})
         continue
-    fixed = to_traditional(zh)
+    fixed = fix_variants(to_traditional(zh))
     if fixed != zh:
         zh = fixed
         converted += 1
@@ -133,7 +142,7 @@ for name, rows in (("train.jsonl", kept), ("rejected.jsonl", rejected)):
 by_src = Counter(r["src"] for r in kept)
 by_origin = Counter(f"{r['id'].split(':')[0]}:{r['src']}" for r in kept)
 print(f"{len(pairs)} translated, kept {len(kept)} ({dict(by_src)}; {dict(by_origin)}), "
-      f"dropped {len(rejected)}, Simplified converted in {converted}")
+      f"dropped {len(rejected)}, Simplified or variants fixed in {converted}")
 for (src, why), n in sorted(reasons.items()):
     print(f"  dropped {src} {why}: {n}")
 rng = random.Random(0)
