@@ -40,6 +40,7 @@ for arg in sys.argv[2:]:
         systems[label or "teacher"] = {e["id"]: e.get("out") or "" for e in res["eval"]}
         teachers.append(label or "teacher")
 t2s = opencc.OpenCC("t2s")
+s2t = opencc.OpenCC("s2tw")
 
 
 def chrf(hyps, refs, n=6, beta=2.0):
@@ -71,6 +72,10 @@ def problems(x, out):
     limit = (3 if x["src"] == "ja" else 1.5) * len(x["text"]) + 15
     if len(out) > limit:
         found.append("too long")
+    if re.match(r"\s*\d+\.\s", out) and not re.match(r"\s*\d+\.\s", x["text"]):
+        found.append("numbered")             # the list number of a batched request leaked into the answer
+    if s2t.convert(out) != out:
+        found.append("simplified")
     return found
 
 
