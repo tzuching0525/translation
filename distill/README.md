@@ -33,7 +33,7 @@ kaggle kernels push -p WORK/kaggle/screen-translator-teacher-phase0b --accelerat
 | `kaggle_common.py` | Kaggle 工作共用的部分：llama-server、下載模型、呼叫模型 |
 | `kaggle_data.py` | Kaggle 工作：`generate` 用 Qwen3 生成漫畫、遊戲、介面風格的日文和英文原文；`translate` 用 Qwen4 一次翻多句（JSON 進、JSON 出），時間到自動停下並記下下次從哪裡接續 |
 | `push_data_job.py WORK SLUG MODE ...` | 組出工作腳本和設定，印出要執行的 `kaggle kernels push` 指令 |
-| `collect_pairs.py WORK 輸出資料夾 ...` | 合併各次翻譯結果、濾掉壞譯文（漏翻、夾英文或假名、長度異常、多說明）、把簡體字轉成台灣繁體，寫出 `train.jsonl` |
+| `collect_pairs.py WORK 輸出資料夾 ...` | 合併各次翻譯結果、濾掉壞譯文（漏翻、夾英文或假名、長度異常、多說明）、只把簡體字轉成台灣繁體（原本就是繁體的字不動，避免「只是」被改成「隻是」），寫出 `train.jsonl` |
 
 原文只用授權清楚的來源：Tatoeba（CC BY 2.0 FR）和 Qwen3 生成的句子（Apache-2.0）。
 
