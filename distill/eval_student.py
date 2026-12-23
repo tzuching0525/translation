@@ -25,7 +25,13 @@ sys.path.insert(0, str(repo))
 from screen_translator import models, offline  # noqa: E402
 
 if sys.platform == "win32":     # leave the computer usable while this runs
-    ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
+    # The process pseudo-handle is -1: declared as a HANDLE, or ctypes passes it as a 32-bit int
+    # and the call fails.
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.GetCurrentProcess.restype = ctypes.c_void_p
+    _k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    if not _k32.SetPriorityClass(_k32.GetCurrentProcess(), 0x4000):     # BELOW_NORMAL_PRIORITY_CLASS
+        print("could not lower the priority, error", ctypes.get_last_error())
 
 p2 = work / "phase2"
 test = [json.loads(line) for line in open(p2 / "data" / "test.jsonl", encoding="utf-8")]
@@ -41,13 +47,13 @@ offline.model_dir = lambda spec: student_dir if spec is STUDENT else _model_dir(
 offline.is_installed = lambda spec: spec is STUDENT or _installed(spec)
 
 
-def run(spec):
+def run(spec, sets=("test", "phase0")):
     tr = offline.OfflineTranslator(spec)
     t0 = time.perf_counter()
     tr.load()
     load_s = time.perf_counter() - t0
     out, secs = {}, {}
-    for s in ("test", "phase0"):
+    for s in sets:
         t0 = time.perf_counter()
         for lang in ("ja", "en"):
             sel = [x for x in items if x["set"] == s and x["src"] == lang]
@@ -61,7 +67,13 @@ systems = {}
 for spec in (models.NLLB_13B, models.NLLB_600M):
     cache = p2 / f"nllb_{spec.name}.json"
     if cache.exists():
-        systems[spec.label] = json.loads(cache.read_text(encoding="utf-8"))
+        # The test set's translations come from the cache; phase 0's small set runs again, so every
+        # engine's phase-0 time is measured in this run, under the same load.
+        print("timing", spec.name, "on phase 0", flush=True)
+        systems[spec.label] = res = json.loads(cache.read_text(encoding="utf-8"))
+        again = run(spec, ("phase0",))
+        res["out"].update(again["out"])
+        res["seconds"] = {"test": f"({res['seconds']['test']})", "phase0": again["seconds"]["phase0"]}
     elif offline.is_installed(spec):
         print("translating with", spec.name, flush=True)
         systems[spec.label] = run(spec)
@@ -116,7 +128,8 @@ def problems(x, out):
 
 
 report = {"label": label, "systems": {}}
-print(f"\nchrF ({label})          test ja  test en | vs teacher ja  en | phase0 refs ja en | seconds test/phase0")
+print(f"\nchrF ({label})          test ja  test en | vs teacher ja  en | phase0 refs ja en | "
+      "seconds test/phase0 ((cached) = an earlier run)")
 for name, res in systems.items():
     out = res["out"]
     row = {}
@@ -129,6 +142,8 @@ for name, res in systems.items():
         row[f"phase0_ref_{lang}"] = chrf([out.get(x["id"], "") for x in sel], [x["ref"] for x in sel])
     row["problems"] = dict(Counter(p for x in items for p in problems(x, out.get(x["id"], ""))))
     row["seconds"], row["load_s"] = res["seconds"], res["load_s"]
+    if name.startswith("Student"):
+        row["out"] = out
     report["systems"][name] = row
     print(f"  {name:22s} {row['test_ref_ja']:6.1f} {row['test_ref_en']:7.1f} | "
           f"{row['test_teacher_ja']:13.1f} {row['test_teacher_en']:4.1f} | "
