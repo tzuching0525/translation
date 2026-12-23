@@ -36,6 +36,9 @@ class ModelSpec:
     name: str          # folder name and translation-cache key
     label: str
     files: tuple[ModelFile, ...]
+    # The language code the model writes Chinese in. NLLB writes Simplified best (then converted to
+    # Taiwan Traditional); a model trained on Taiwan Traditional writes zho_Hant and is not converted.
+    zh_code: str = "zho_Hans"
 
     @property
     def size(self) -> int:

@@ -37,4 +37,21 @@ kaggle kernels push -p WORK/kaggle/screen-translator-teacher-phase0b --accelerat
 
 原文只用授權清楚的來源：Tatoeba（CC BY 2.0 FR）和 Qwen3 生成的句子（Apache-2.0）。
 
+結果（2026-12-24）：45.9 萬組翻譯對（日文 30.2 萬、英文 15.7 萬；其中漫畫、遊戲、介面風格的生成句 10.1 萬），過濾掉 0.4%。
+
+## Phase 2：訓練學生模型
+
+學生從 NLLB-600M 開始：編碼器（讀原文）全部保留，解碼器（寫譯文）從 12 層只留第 0、6、11 層，詞彙表從 25.6 萬縮到 3.5 萬。每寫一個字的計算量大約剩五分之一，模型約 250 MB（int8）。
+
+NLLB 的詞彙表缺很多常見的繁體字和符號（喔、嗯、哇、鑰、廚、蘋、’、—），它讀寫這些字都只能用 `<unk>`。學生的詞彙表補上了資料裡出現的 2,095 個字；有對應簡體字的（鑰←钥）從那個字的向量開始，其他的從平均向量開始，靠訓練學會。
+
+| 檔案 | 做什麼 |
+| --- | --- |
+| `prepare_student.py WORK` | 留出測試集（1,000 句有人工中文翻譯的 Tatoeba 句子）和驗證集（1,600 組），算出學生的詞彙表，做出對應的 SentencePiece 模型（不用的詞片標成 unused，切詞時會改用小片段），寫成私人 Kaggle 資料集 |
+| `kaggle_student.py` | Kaggle 工作：建學生 → 先把未訓練的學生轉成 CTranslate2 並和 PyTorch 比分數（轉換有問題幾分鐘內就會發現）→ 兩張 T4 一起訓練（fp16、生成句加倍、部分英文原文改成全大寫或加上 OCR 常見錯誤）→ 每半個 epoch 用驗證集算一次和老師的 chrF，留最好的 → 轉成 CTranslate2 int8 |
+| `push_student_job.py WORK SLUG` | 組出工作腳本；加 `--local` 則用很小的隨機模型在本機 CPU 上把整個流程跑一遍（需要另一個裝了 torch、transformers、ctranslate2 的 Python） |
+| `eval_student.py REPO WORK 學生資料夾` | 用 App 本身的翻譯流程（切句、詞彙表、防呆）在這台電腦的 CPU 上比較學生、NLLB-1.3B、NLLB-600M 和老師：chrF、問題數、時間，並輸出對照網頁 |
+
+學生的權重來自 NLLB（CC-BY-NC 4.0），所以一樣只能做非商業使用。要公開發布學生模型之前，還要確認 Qwen4 的授權允許用它的輸出訓練其他模型。
+
 Kaggle 的 API 金鑰放在 `~/.kaggle/access_token`，不要放進這個資料夾，也不要貼到任何地方。

@@ -7,6 +7,8 @@ easily mistranslated. Everything is translated in one batch.
 Traditional Chinese is produced by translating to Simplified Chinese, which
 NLLB has far more training data for, and converting with OpenCC's Taiwan
 profile (s2twp), which also switches to Taiwanese wording (软件 -> 軟體).
+A model that writes Taiwan Traditional itself (ModelSpec.zh_code "zho_Hant")
+is not converted for zh-TW.
 """
 from __future__ import annotations
 
@@ -156,7 +158,7 @@ class OfflineTranslator(Translator):
     def _translate(self, texts: list[str], source: str, target: str,
                    on_ready: Callable[[list[int], list[str]], None]) -> None:
         self.load()
-        tgt = "zho_Hans" if target in ("zh-TW", "zh-CN") else NLLB.get(target)
+        tgt = self.spec.zh_code if target in ("zh-TW", "zh-CN") else NLLB.get(target)
         if tgt is None:
             raise TranslateError(f"unsupported target language {target}")
         lang = "ja" if source == "ja" else "zh" if source.startswith("zh") else "en"
@@ -218,6 +220,8 @@ class OfflineTranslator(Translator):
             r = _LEADING_PUNCT.sub("", r) or r
         if cjk:
             r = cjk_punctuation(r, target)
-        if target == "zh-TW":
+        if target == "zh-TW" and tgt == "zho_Hans":
             r = self._convert(r, "s2twp")
+        elif target == "zh-CN" and tgt == "zho_Hant":
+            r = self._convert(r, "tw2sp")
         return r
