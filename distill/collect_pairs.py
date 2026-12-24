@@ -83,8 +83,9 @@ def fix_variants(zh):
     return re.sub(r"(?<![一二兩三四五六七八九十幾每那這哪某半單整])隻(?=[是有會要能好])", "只", zh)
 
 
-def check(src, text, zh):
-    """Return the reason to drop the pair, or None."""
+def check(src, text, zh, short=False):
+    """Return the reason to drop the pair, or None. short: a name or label from build_short.py,
+    which may rightly stay as it is ("Zelkor", "PUPRE!")."""
     if not zh or not zh.strip():
         return "empty"
     if re.search(r"^#|\*\*|translation|翻譯[:：]|譯文[:：]", zh, re.I | re.M):
@@ -101,7 +102,8 @@ def check(src, text, zh):
         return "length"
     if src == "en" and (m > 1.5 * n + 15 or (n >= 30 and m < 0.1 * n)):
         return "length"
-    if zh.strip() == text.strip() and re.search(r"[A-Za-z\u3040-\u30ff]{3,}", text):
+    if zh.strip() == text.strip() and re.search(r"[A-Za-z\u3040-\u30ff]{3,}", text) and not (
+            short and src == "en" and len(text.split()) <= 2):
         return "untranslated"
     if "\n" in zh and "\n" not in text:
         return "extra lines"
@@ -123,7 +125,7 @@ reasons = Counter()
 converted = 0
 for r in pairs.values():
     zh = (r.get("out") or "").strip()
-    why = check(r["src"], r["text"], zh)
+    why = check(r["src"], r["text"], zh, r["id"].startswith("short:"))
     if why:
         reasons[(r["src"], why)] += 1
         rejected.append({"id": r["id"], "src": r["src"], "text": r["text"], "zh": zh, "why": why})

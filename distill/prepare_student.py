@@ -4,10 +4,12 @@ Usage: python -I prepare_student.py WORK
   Reads WORK/phase1/pairs/train.jsonl (the teacher's pairs), WORK/data_tatoeba (for human Chinese
   translations) and NLLB's SentencePiece model from the app's model folder. Writes WORK/phase2/data/:
     train.jsonl              {"id", "src", "text", "zh"}: the teacher's pairs left for training
-    dev.jsonl                1,600 held-out pairs (400 per source: Tatoeba ja/en, generated ja/en), to
-                             pick the best checkpoint by agreement with the teacher
+    dev.jsonl                held-out pairs (400 per source: Tatoeba ja/en, generated ja/en; 200 each of
+                             the short ja/en texts), to pick the best checkpoint by agreement with the teacher
     test.jsonl               500 ja + 500 en Tatoeba sentences that have a human Chinese translation
                              ("ref"), held out, to compare student, teacher and NLLB on the same texts
+  test.jsonl and dev.jsonl already in WORK/phase2/data are kept (dev only gains new groups), so every
+  student is measured on the same texts.
     sentencepiece.bpe.model  NLLB's model with the pieces this data never uses marked unused: text is then
                              split only into kept pieces (a dropped piece falls back to smaller ones)
     vocab.json               the student's vocabulary in embedding order: specials, kept pieces in NLLB
@@ -84,16 +86,29 @@ for lang, f in (("ja", "jpn-cmn_links.tsv"), ("en", "eng-cmn_links.tsv")):
         if b in cmn:
             refs[f"tatoeba:{lang}:{a}"] = cmn[b]
 
-test = []
-for lang, lo, hi in (("ja", 6, 60), ("en", 15, 150)):
-    cand = [p for p in pairs if p["src"] == lang and p["id"] in refs and lo <= len(p["text"]) <= hi]
-    test += [dict(p, ref=refs[p["id"]]) for p in rng.sample(cand, 500)]
+# The held-out sets stay the same from one student to the next, so their scores compare: when OUT
+# already has them they are kept, and only a group new to the data (short:) gets dev rows added.
+def read(name):
+    path = OUT / name
+    return [json.loads(line) for line in open(path, encoding="utf-8")] if path.exists() else None
+
+
+DEV_SIZE = {"tatoeba:ja:": 400, "tatoeba:en:": 400, "syn:ja:": 400, "syn:en:": 400,
+            "short:ja:": 200, "short:en:": 200}
+test = read("test.jsonl")
+if test is None:
+    test = []
+    for lang, lo, hi in (("ja", 6, 60), ("en", 15, 150)):
+        cand = [p for p in pairs if p["src"] == lang and p["id"] in refs and lo <= len(p["text"]) <= hi]
+        test += [dict(p, ref=refs[p["id"]]) for p in rng.sample(cand, 500)]
 held = {p["id"] for p in test}
 
-dev = []
-for prefix in ("tatoeba:ja:", "tatoeba:en:", "syn:ja:", "syn:en:"):
+dev = read("dev.jsonl") or []
+for prefix, n in DEV_SIZE.items():
+    if any(r["id"].startswith(prefix) for r in dev):
+        continue
     cand = [p for p in pairs if p["id"].startswith(prefix) and p["id"] not in held]
-    dev += rng.sample(cand, 400)
+    dev += rng.sample(cand, min(n, len(cand)))
 held |= {p["id"] for p in dev}
 train = [p for p in pairs if p["id"] not in held]
 rng.shuffle(train)

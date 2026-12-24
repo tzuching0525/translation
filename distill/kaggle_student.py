@@ -7,8 +7,9 @@ on, the private dataset screen-translator-pairs attached). Every step writes /ka
              loaded again, and the logits are compared, so a wrong embedding scale or tie shows at once.
   2. check   the untrained student exported to CTranslate2 (float32) must score a sentence like PyTorch,
              so an export problem shows in minutes instead of after hours of training.
-  3. train   both GPUs (torchrun, DDP), fp16, label smoothing, generated lines upsampled, some English
-             sources upper-cased or given OCR-like errors; chrF against the teacher on dev twice an epoch;
+  3. train   both GPUs (torchrun, DDP), fp16, label smoothing, generated lines and short texts upsampled,
+             some English sources upper-cased or given OCR-like errors; chrF against the teacher on dev
+             twice an epoch;
              the best checkpoint is kept; the learning-rate schedule is fitted to the time budget.
   4. export  CTranslate2 int8 in /kaggle/working/student-ct2 with the student's SentencePiece model as
              sentencepiece.bpe.model (the file name the app loads) and screen_translator_model.json
@@ -72,8 +73,18 @@ def load_jsonl(path, limit=None):
     return rows[:limit] if limit else rows
 
 
+GROUPS = ("tatoeba:ja", "tatoeba:en", "syn:ja", "syn:en", "short:ja", "short:en")
+MAIN_GROUPS = GROUPS[:4]                # student-1's dev groups: "mean4" compares with it
+
+
 def group(row):
-    return ("syn:" if row["id"].startswith("syn:") else "tatoeba:") + row["src"]
+    """tatoeba:ja, syn:en, short:ja...: where a pair comes from (its id's prefix) and its language."""
+    return row["id"].split(":")[0] + ":" + row["src"]
+
+
+def upsampled(row):
+    """Generated lines (syn:) and short texts (short:) count CONFIG["upsample"] times."""
+    return row["id"].startswith(("syn:", "short:"))
 
 
 class Codec:
@@ -326,7 +337,7 @@ def prepare_data(d):
     data = {"src": [codec.source(r["text"], r["src"]) for r in train],
             "tgt": [codec.target(r["zh"]) for r in train],
             "text": [r["text"] for r in train], "lang": [r["src"] for r in train],
-            "syn": [r["id"].startswith("syn:") for r in train], "dev": dev}
+            "syn": [upsampled(r) for r in train], "dev": dev}
     with open(os.path.join(TMP, "data.pkl"), "wb") as fh:
         pickle.dump(data, fh)
     unk = sum(x.count(3) for x in data["src"] + data["tgt"])
@@ -426,11 +437,13 @@ def translate_hf(model, codec, rows, device, torch, batch=64):
 
 def dev_scores(rows, outs):
     res = {}
-    for g in ("tatoeba:ja", "tatoeba:en", "syn:ja", "syn:en"):
+    for g in GROUPS:
         sel = [k for k, r in enumerate(rows) if group(r) == g]
         if sel:
             res[g] = chrf([outs[k] for k in sel], [rows[k]["zh"] for k in sel])
+    main = [res[g] for g in MAIN_GROUPS if g in res]
     res["mean"] = round(sum(res.values()) / max(1, len(res)), 2)
+    res["mean4"] = round(sum(main) / max(1, len(main)), 2)
     return res
 
 

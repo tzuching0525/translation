@@ -37,7 +37,7 @@ config = {
     "lr": 2e-4, "warmup": 600, "min_lr": 0.05, "wd": 0.01, "clip": 1.0,
     "smoothing": 0.1, "dropout": 0.1,
     "max_tokens": 7000, "max_sents": 256, "max_len": 200,
-    "upsample": 2,                        # generated manga/game/app lines count twice
+    "upsample": 2,                        # generated manga/game/app lines and short texts count twice
     "aug": {"upper": 0.04, "title": 0.02, "ocr": 0.04},
     "evals_per_epoch": 2, "log_every": 100, "replan_at": 200,
 }
