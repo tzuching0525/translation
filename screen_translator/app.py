@@ -1,10 +1,12 @@
 """Desktop app: tray icon + overlay + background translator, toggled by a global hotkey."""
 from __future__ import annotations
 
+import faulthandler
 import logging
 import logging.handlers
 import os
 import sys
+import threading
 import time
 from dataclasses import replace
 from typing import Optional
@@ -273,6 +275,7 @@ class Controller(QObject):
         log.info("screens changed; using %s", self.monitor.rect)
 
     def quit(self) -> None:
+        log.info("quit chosen from the tray menu")
         self._track_timer.stop()
         self.hotkeys.stop()
         self.overlay.hide()
@@ -298,6 +301,7 @@ class Controller(QObject):
         self.overlay.toast(text, 3500)
 
     def _on_tray_activated(self, reason) -> None:
+        log.info("tray icon clicked (%s)", getattr(reason, "name", reason))
         if reason == QSystemTrayIcon.DoubleClick:
             self.open_settings()
         elif reason == QSystemTrayIcon.Trigger:
@@ -320,8 +324,29 @@ def _setup_logging() -> None:
         logging.getLogger("screen_translator").setLevel(logging.DEBUG)
 
 
+_crash_file = None
+
+
+def _log_crashes() -> None:
+    """Keep errors that would otherwise vanish: pythonw has no console to print them on."""
+    global _crash_file
+    sys.excepthook = lambda t, v, tb: log.critical("uncaught exception", exc_info=(t, v, tb))
+    threading.excepthook = lambda a: log.critical(
+        "uncaught exception in thread %s", getattr(a.thread, "name", "?"),
+        exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+    # A crash inside Qt, the OCR or the translation library leaves no Python traceback; faulthandler
+    # writes the Python stack at that moment to crash.log.
+    path = app_dir() / "crash.log"
+    mode = "w" if path.exists() and path.stat().st_size > 1_000_000 else "a"
+    _crash_file = open(path, mode, encoding="utf-8")
+    _crash_file.write(f"--- started {time.strftime('%Y-%m-%d %H:%M:%S')} (pid {os.getpid()})\n")
+    _crash_file.flush()
+    faulthandler.enable(_crash_file)
+
+
 def main() -> int:
     _setup_logging()
+    _log_crashes()
     app = QApplication(sys.argv)
     app.setApplicationName("ScreenTranslator")
     app.setQuitOnLastWindowClosed(False)
@@ -336,6 +361,7 @@ def main() -> int:
     log.info("starting screen translator %s", __version__)
     ctl = Controller(app)
     code = app.exec()
+    log.info("exiting (code %s)", code)
     ctl.worker.stop()
     lock.unlock()
     return code
