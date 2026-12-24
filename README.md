@@ -28,23 +28,61 @@
 
 ## 安裝（Windows）
 
-需要 64 位元的 Python 3.10～3.14，建議到 [python.org](https://www.python.org/downloads/) 安裝 **3.14**（開發時使用的版本）。更新的 Python（例如 3.15）目前還不行：OCR 用的 onnxruntime 還沒有提供那些版本的套件。電腦裡同時裝了好幾個版本也沒關係，`setup.bat` 會自動挑支援的版本；如果之前用不支援的版本建過環境，它會自動重建。
+第一次安裝大約需要 10～20 分鐘（看網路速度），大部分時間在下載套件和翻譯模型（約 1.4 GB）；裝好之後翻譯就不需要網路。
+
+### 1. 下載程式
+
+1. 打開 <https://github.com/tzuching0525/translation>（不需要 GitHub 帳號）。
+2. 按綠色的 **Code** 按鈕，再按 **Download ZIP**，會下載 `translation-main.zip`。
+3. 在 ZIP 檔上按右鍵 →「**解壓縮全部**」，選一個自己的資料夾，例如「文件」或桌面，得到 `translation-main` 資料夾。
+   - 不要放在 `C:\Program Files` 這類需要系統管理員權限的地方。
+   - 不要直接在 ZIP 裡面雙擊執行，一定要先解壓縮。
+
+會用 git 的話也可以：
 
 ```bat
-setup.bat
+git clone https://github.com/tzuching0525/translation.git
 ```
 
-會在 `%LOCALAPPDATA%\screen-translator\venv` 建立虛擬環境、安裝套件，並下載離線翻譯模型（約 1.4 GB，只需下載一次，存在 `%LOCALAPPDATA%\ScreenTranslator\models`）。兩者都刻意放在 OneDrive 之外，避免同步大量檔案。
+### 2. 安裝 Python
 
-模型下載中斷時再執行一次會從中斷處繼續；沒有先下載的話，程式第一次開啟時也會自動下載，畫面上方會顯示進度。
+需要 64 位元的 Python 3.10～3.14，建議到 [python.org](https://www.python.org/downloads/) 安裝 **3.14**（開發時使用的版本），安裝時保持預設選項即可。
+
+- 更新的 Python（例如 3.15）目前還不行：OCR 用的 onnxruntime 還沒有提供那些版本的套件。
+- 電腦裡同時裝了好幾個版本也沒關係，下一步的 `setup.bat` 會自動挑支援的版本。
+
+### 3. 執行 setup.bat
+
+雙擊資料夾裡的 **`setup.bat`**。
+
+- Windows 如果跳出安全性警告（「Windows 已保護您的電腦」或「無法驗證發行者」），按「**其他資訊**」→「**仍要執行**」（或直接按「**執行**」）。這是因為檔案是從網路下載的，不是程式有問題。
+- 黑色視窗會安裝需要的套件，再下載翻譯模型，請等它跑完。
+- 看到 `Done. Start the app with run.bat` 就完成了，按任意鍵關閉視窗。
+- 模型下載中斷時，再雙擊一次 `setup.bat` 會從中斷處繼續；沒有先下載的話，程式第一次開啟時也會自動下載，畫面上方會顯示進度。
+- 如果出現 `Python 3.10 - 3.14 was not found`，代表還沒裝 Python，或裝的版本不支援，請回到第 2 步。
+
+`setup.bat` 會在 `%LOCALAPPDATA%\screen-translator\venv` 建立虛擬環境，並把翻譯模型存在 `%LOCALAPPDATA%\ScreenTranslator\models`。兩者都刻意放在 OneDrive 之外，避免同步大量檔案。如果之前用不支援的 Python 版本建過環境，它會自動重建。
+
+### 更新到新版本
+
+1. 照第 1 步重新下載 ZIP、解壓縮，取代舊的資料夾（會用 git 的話改用 `git pull`）。
+2. 再雙擊一次 `setup.bat`，它會補裝新版需要的套件，已下載的模型不會重新下載。
+
+設定、翻譯快取和模型都存在程式資料夾以外的地方，所以換掉資料夾不會遺失。
+
+### 移除
+
+刪掉程式資料夾，以及以下三個資料夾（可以貼到檔案總管的網址列開啟）：
+
+- `%LOCALAPPDATA%\screen-translator`（Python 環境）
+- `%LOCALAPPDATA%\ScreenTranslator`（翻譯模型）
+- `%APPDATA%\ScreenTranslator`（設定、翻譯快取與記錄檔）
 
 ## 使用
 
-```bat
-run.bat
-```
+雙擊 **`run.bat`** 開啟程式，之後每次使用都是雙擊它。想放到桌面的話，在 `run.bat` 上按右鍵 →「顯示其他選項」→「建立捷徑」（Windows 10 沒有「顯示其他選項」這一層），再把捷徑拖到桌面。
 
-或 `python -m screen_translator`（會顯示主控台記錄）。
+開發時也可以用 `python -m screen_translator` 開啟，會顯示主控台記錄。
 
 啟動後右下角系統匣會出現藍色「譯」圖示（暫停時為灰色）：
 
