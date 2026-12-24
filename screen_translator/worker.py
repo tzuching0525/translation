@@ -173,7 +173,7 @@ class Worker(QObject):
         # instead of translating it, to check erasing and layout without a translation model.
         if os.environ.get("SCREEN_TRANSLATOR_ENGINE") == "echo":
             return EchoTranslator()
-        return OfflineTranslator(spec_for(cfg.model))
+        return OfflineTranslator(spec_for(cfg.model, cfg.source, cfg.target))
 
     def _prepare_model(self) -> bool:
         """Download the translation model the first time, then load it. False: try again later."""
@@ -230,7 +230,8 @@ class Worker(QObject):
             old = self._cfg
             if (cfg.min_score, cfg.ocr_threads) != (old.min_score, old.ocr_threads):
                 self._ocr = OcrEngine(min_score=cfg.min_score, threads=cfg.ocr_threads)
-            model_changed = spec_for(cfg.model) != spec_for(old.model)
+            model_changed = (spec_for(cfg.model, cfg.source, cfg.target)
+                             != spec_for(old.model, old.source, old.target))
             if model_changed:
                 self._engine = self._make_engine(cfg)
                 self._translator = CachedTranslator(self._engine, self._cache)

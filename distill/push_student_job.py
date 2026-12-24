@@ -43,6 +43,7 @@ config = {
 }
 if a.pin_transformers:
     config["pin"] = {"transformers": a.pin_transformers}
+config["name"] = (a.slug or "local-test").removeprefix("screen-translator-")   # the app shows it
 if a.local:
     out = work / "phase2" / "local-test"
     config.update(local=True, tiny=True, work=str(out / "working"), tmp=str(out / "tmp"),

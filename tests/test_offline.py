@@ -19,7 +19,7 @@ def test_split_sentences():
 
 
 def test_model_specs_are_pinned():
-    for spec in models.MODELS.values():
+    for spec in models.DOWNLOADABLE:
         assert spec.files and spec.size > 100_000_000
         for f in spec.files:
             assert re.fullmatch(r"[0-9a-f]{40}", f.revision)      # a commit, not a branch
@@ -193,3 +193,35 @@ def test_worker_downloads_model_on_first_use(tmp_path, monkeypatch, qapp):
     assert notices[0].startswith("第一次使用") and "下載翻譯模型" in notices[0]
     assert any("%" in n for n in notices) and notices[-1].startswith("翻譯模型下載完成")
     assert statuses[-1] == "翻譯中"
+
+
+def test_local_models(tmp_path):
+    import json
+
+    d = tmp_path / "student-x"
+    d.mkdir()
+    for name, data in (("model.bin", b"m" * 10), ("config.json", b"{}"), ("sentencepiece.bpe.model", b"s" * 5)):
+        (d / name).write_bytes(data)
+    (tmp_path / "no-info").mkdir()
+    (tmp_path / "no-info" / "model.bin").write_bytes(b"x")
+    (tmp_path / "incomplete").mkdir()
+    (tmp_path / "incomplete" / models.LOCAL_INFO).write_text("{}", encoding="utf-8")
+    assert models.local_models(tmp_path) == []          # student-x has no info file yet
+    (d / models.LOCAL_INFO).write_text(json.dumps({
+        "label": "Student X", "zh_code": "zho_Hant", "sources": ["auto", "en", "ja"],
+        "targets": ["zh-TW", "zh-CN"]}), encoding="utf-8")
+    [spec] = models.local_models(tmp_path)
+    assert (spec.name, spec.label, spec.zh_code) == ("student-x", "Student X", "zho_Hant")
+    assert {f.path for f in spec.files} == {"model.bin", "config.json", "sentencepiece.bpe.model"}
+    assert spec.size == 17 and spec.supports("ja", "zh-TW") and not spec.supports("zh", "en")
+
+
+def test_spec_for_falls_back_when_the_model_cant_translate_the_languages(monkeypatch):
+    student = models.ModelSpec("student-x", "Student X", (), zh_code="zho_Hant",
+                               sources=("auto", "en", "ja"), targets=("zh-TW", "zh-CN"))
+    monkeypatch.setitem(models.MODELS, "student-x", student)
+    assert models.spec_for("student-x") is student
+    assert models.spec_for("student-x", "ja", "zh-TW") is student
+    assert models.spec_for("student-x", "en", "ja") is models.DEFAULT
+    assert models.spec_for("student-x", "zh", "zh-TW") is models.DEFAULT
+    assert models.spec_for("nllb-200-distilled-600M-int8", "zh", "en") is models.NLLB_600M

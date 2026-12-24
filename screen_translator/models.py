@@ -4,10 +4,14 @@ Models are NLLB-200 (Meta, CC-BY-NC 4.0: free for non-commercial use) converted
 to CTranslate2 int8. Each download is pinned to a repository revision and
 checked against its size and SHA-256, and is resumed if interrupted.
 They are stored outside OneDrive, under the local (not roaming) app data.
+
+A model folder put there by hand with a screen_translator_model.json in it (a model being
+tried out, such as a distilled student from distill/) is offered too, but never downloaded.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import sys
@@ -39,10 +43,16 @@ class ModelSpec:
     # The language code the model writes Chinese in. NLLB writes Simplified best (then converted to
     # Taiwan Traditional); a model trained on Taiwan Traditional writes zho_Hant and is not converted.
     zh_code: str = "zho_Hans"
+    # The languages it translates from and to (config codes); empty: all of the app's languages.
+    sources: tuple[str, ...] = ()
+    targets: tuple[str, ...] = ()
 
     @property
     def size(self) -> int:
         return sum(f.size for f in self.files)
+
+    def supports(self, source: str, target: str) -> bool:
+        return (not self.sources or source in self.sources) and (not self.targets or target in self.targets)
 
 
 _FB = ("facebook/nllb-200-distilled-600M", "f8d333a098d19b4fd9a8b18f94170487ad3f821d")
@@ -65,12 +75,17 @@ NLLB_600M = ModelSpec("nllb-200-distilled-600M-int8", "NLLB-200 600M（速度較
     _SPM,
 ))
 
-MODELS = {m.name: m for m in (NLLB_13B, NLLB_600M)}
+DOWNLOADABLE = (NLLB_13B, NLLB_600M)
 DEFAULT = NLLB_13B
 
 
-def spec_for(name: str) -> ModelSpec:
-    return MODELS.get(name) or DEFAULT
+def spec_for(name: str, source: Optional[str] = None, target: Optional[str] = None) -> ModelSpec:
+    """The model called `name`; the default one if there is none, or if it can't translate
+    source -> target (a student trained only for English and Japanese to Chinese)."""
+    spec = MODELS.get(name) or DEFAULT
+    if source is not None and target is not None and not spec.supports(source, target):
+        return DEFAULT
+    return spec
 
 
 def models_root() -> Path:
@@ -85,6 +100,42 @@ def models_root() -> Path:
 
 def model_dir(spec: ModelSpec) -> Path:
     return models_root() / spec.name
+
+
+LOCAL_INFO = "screen_translator_model.json"    # {"label", "zh_code", "sources", "targets"}
+_LOCAL_FILES = ("model.bin", "config.json", "shared_vocabulary.json", "shared_vocabulary.txt",
+                "sentencepiece.bpe.model")
+
+
+def local_models(root: Optional[Path] = None) -> list[ModelSpec]:
+    """Model folders put in the models folder by hand, each with a LOCAL_INFO file."""
+    root = root or models_root()
+    found = []
+    try:
+        dirs = sorted(d for d in root.iterdir() if d.is_dir())
+    except OSError:
+        return found
+    known = {m.name for m in DOWNLOADABLE}
+    for d in dirs:
+        info = d / LOCAL_INFO
+        if d.name in known or not info.is_file():
+            continue
+        if not ((d / "model.bin").is_file() and (d / "sentencepiece.bpe.model").is_file()):
+            log.warning("model folder %s is incomplete", d)
+            continue
+        try:
+            meta = json.loads(info.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.warning("can't read %s: %s", info, e)
+            continue
+        files = tuple(ModelFile("", "", n, (d / n).stat().st_size) for n in _LOCAL_FILES if (d / n).is_file())
+        found.append(ModelSpec(d.name, str(meta.get("label") or d.name), files,
+                               zh_code=str(meta.get("zh_code") or "zho_Hans"),
+                               sources=tuple(meta.get("sources") or ()), targets=tuple(meta.get("targets") or ())))
+    return found
+
+
+MODELS = {m.name: m for m in (*DOWNLOADABLE, *local_models())}
 
 
 def is_installed(spec: ModelSpec) -> bool:

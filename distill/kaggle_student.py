@@ -11,7 +11,9 @@ on, the private dataset screen-translator-pairs attached). Every step writes /ka
              sources upper-cased or given OCR-like errors; chrF against the teacher on dev twice an epoch;
              the best checkpoint is kept; the learning-rate schedule is fitted to the time budget.
   4. export  CTranslate2 int8 in /kaggle/working/student-ct2 with the student's SentencePiece model as
-             sentencepiece.bpe.model (the file name the app loads), the fp16 checkpoint in student-hf,
+             sentencepiece.bpe.model (the file name the app loads) and screen_translator_model.json
+             (so the app offers the folder once it is copied into its models folder), the fp16
+             checkpoint in student-hf,
              and chrF on the held-out test set (human references and teacher) with CPU timing.
 """
 import json
@@ -619,6 +621,10 @@ def main():
         save()
         out = export_ct2(os.path.join(TMP, "best"), os.path.join(WORK, "student-ct2"), "int8", d)
         shutil.copy(os.path.join(d, "vocab.json"), os.path.join(out, "vocab.json"))
+        # Lets the app offer the folder when it is put in its models folder (models.local_models).
+        with open(os.path.join(out, "screen_translator_model.json"), "w", encoding="utf-8") as fh:
+            json.dump({"label": f"蒸餾模型 {CONFIG.get('name', 'student')}（實驗，英日→中文）", "zh_code": "zho_Hant",
+                       "sources": ["auto", "en", "ja"], "targets": ["zh-TW", "zh-CN"]}, fh, ensure_ascii=False)
         result["meta"]["export_mb"] = round(sum(os.path.getsize(os.path.join(out, f)) for f in os.listdir(out)) / 1e6, 1)
         save()
         test(out, d)
