@@ -36,11 +36,15 @@ _PUNCT_ZH = {",": "，", ".": "。", "!": "！", "?": "？", ":": "：", ";": "�
 _PUNCT_JA = dict(_PUNCT_ZH, **{",": "、"})
 # ASCII punctuation right after a CJK character (not a decimal point or version number).
 _ASCII_PUNCT = re.compile(rf"(?<=[{_CJK}])\s*(\.{{3}}|[,.!?:;])(?![\d.])\s*")
+# The tokenizer reads "……" as six dots, so a model taught to write it (a distilled student) gives
+# "......", anywhere in the line ("......那為什麼").
+_SIX_DOTS = re.compile(r"(?<![.\d])\.{6}(?![.\d])")
 
 
 def cjk_punctuation(text: str, target: str) -> str:
     """NLLB writes Chinese and Japanese with ASCII punctuation; use the full-width forms."""
     table = _PUNCT_JA if target == "ja" else _PUNCT_ZH
+    text = _SIX_DOTS.sub("……", text)
     return _ASCII_PUNCT.sub(lambda m: "…" if m.group(1) == "..." else table[m.group(1)], text)
 
 

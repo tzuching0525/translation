@@ -164,6 +164,9 @@ def test_cjk_punctuation():
     assert cjk_punctuation("版本 2.4.1 (建置 1187)", "zh-TW") == "版本 2.4.1 (建置 1187)"
     assert cjk_punctuation("時間:10:30", "zh-TW") == "時間:10:30"
     assert cjk_punctuation("待って,まだ.", "ja") == "待って、まだ。"
+    assert cjk_punctuation("呼...", "zh-TW") == "呼…"
+    assert cjk_punctuation("......那為什麼我能看到科莫納?", "zh-TW") == "……那為什麼我能看到科莫納？"
+    assert cjk_punctuation("我宣布這場比賽......開幕!", "zh-TW") == "我宣布這場比賽……開幕！"
 
 
 def test_worker_downloads_model_on_first_use(tmp_path, monkeypatch, qapp):
